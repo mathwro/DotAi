@@ -14,7 +14,7 @@ from . import runtime
 from . import terminal
 
 
-VERSION = "0.7.5"
+VERSION = "0.7.6"
 
 
 RELEASE_URL = "https://api.github.com/repos/mathwro/DotAi/releases/latest"
