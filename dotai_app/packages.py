@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import PurePath
 from typing import Any
 import re
 import subprocess
@@ -20,8 +21,10 @@ _PREREQUISITE_MANAGERS: dict[str, dict[str, Any]] = {
         "binary": "scoop",
         "check": ["scoop", "--version"],
         "install": (
-            "Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; "
-            "Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression"
+            "try { Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force -ErrorAction Stop } catch {}; "
+            "$Global:LASTEXITCODE = 0; "
+            "do { Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression } while ($false); "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
         ),
         "interactive": False,
         "manual": "Install Scoop from https://scoop.sh/ and retry.",
@@ -38,11 +41,16 @@ _PREREQUISITE_MANAGERS: dict[str, dict[str, Any]] = {
 
 
 def _steps_use_command(steps: Any, binary: str) -> bool:
-    pattern = re.compile(rf"(?<![\w./\\-]){re.escape(binary)}(?:\.cmd|\.exe|\.ps1)?(?![\w.-])", re.I)
+    names = {binary, f"{binary}.cmd", f"{binary}.exe", f"{binary}.ps1"}
+    pattern = re.compile(
+        rf"(?:^|[;|&({{\n])\s*(?:sudo\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;|&({{]+\s+)*"
+        rf"(?:[^\s;|&({{]*[/\\])?{re.escape(binary)}(?:\.cmd|\.exe|\.ps1)?(?![\w.-])",
+        re.I,
+    )
     for step in steps or []:
         if isinstance(step, list) and step:
-            first = str(step[0]).lower()
-            if first in {binary, f"{binary}.cmd", f"{binary}.exe", f"{binary}.ps1"}:
+            first = str(step[0]).replace("\\", "/")
+            if PurePath(first).name.lower() in names:
                 return True
         elif isinstance(step, str) and pattern.search(step):
             return True
@@ -191,16 +199,23 @@ def reconcile_packages(
                 runner.say(f"{terminal.badge('FAIL')} {name}: unsupported platform {runner.platform}")
                 continue
             else:
+                skip_steps = False
                 if manager is not None and _steps_use_command(steps, manager["binary"]):
                     if manager_ready is None:
                         manager_ready = _ensure_prerequisite_manager(runner, manager)
                     if not manager_ready:
-                        runner.say(f"{terminal.badge('INACTIVE')} {name}: skipped ({manager['name']} unavailable)")
-                        continue
-                label = f"Check/update {name}" if operation == "update" else f"Install {name}"
-                runtime.run_steps(steps, runner, label)
+                        badge = "MISSING" if not present else "FAIL"
+                        runner.say(f"{terminal.badge(badge)} {name}: {operation} skipped ({manager['name']} unavailable)")
+                        if not present:
+                            continue
+                        skip_steps = True
+                if not skip_steps:
+                    label = f"Check/update {name}" if operation == "update" else f"Install {name}"
+                    runtime.run_steps(steps, runner, label)
         if package.get("configure"):
-            runtime.run_steps(runtime.selected(package["configure"], runner.platform), runner, f"Configure {name}")
+            configure_steps = runtime.selected(package["configure"], runner.platform)
+            if manager is None or manager_ready is not False or not _steps_use_command(configure_steps, manager["binary"]):
+                runtime.run_steps(configure_steps, runner, f"Configure {name}")
         if not runner.dry_run and not package_check(package, runner):
             _, stdout, stderr = _run_probe(runner, runtime.selected(package.get("check", []), runner.platform))
             cause = terminal.diagnostic(

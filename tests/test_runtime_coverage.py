@@ -145,8 +145,9 @@ class RuntimeCoverageTests(unittest.TestCase):
         self.assertIn(inherited, runner.env["PATH"].split(os.pathsep))
         registry = subprocess.run([
             "powershell.exe", "-NoProfile", "-Command",
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
             "[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')",
-        ], text=True, capture_output=True, check=False)
+        ], encoding="utf-8", errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
         self.assertEqual(registry.returncode, 0)
         self.assertTrue(runner.env["PATH"].startswith(registry.stdout.strip() + os.pathsep))
         child_path = runner.output(self.python("import os; print(os.environ['PATH'])"))
@@ -514,8 +515,8 @@ class RuntimeCoverageTests(unittest.TestCase):
             "print(json.dumps({'stdout': res.stdout, 'stderr': res.stderr, 'output': out}))"
         )
         payloads = [
-            (b"skills \xe2\x94\x90 installed\n", b"warn \xe2\x94\x90 line\n", "skills ┐ installed"),
-            (b"raw \x90\xff ok\n", b"err \x90\xff\n", "raw \ufffd\ufffd ok"),
+            (b"skills \xe2\x94\x90 installed\n", b"warn \xe2\x94\x90 line\n", "skills ┐ installed", "skills ┐ installed"),
+            (b"raw \x90\xff ok\n", b"err \x90\xff\n", "raw \ufffd\ufffd ok", ""),
         ]
         for utf8_mode in ("0", "1"):
             environment = dict(
@@ -525,7 +526,7 @@ class RuntimeCoverageTests(unittest.TestCase):
                 LC_ALL="C",
                 PYTHONDONTWRITEBYTECODE="1",
             )
-            for stdout_bytes, stderr_bytes, expected_out in payloads:
+            for stdout_bytes, stderr_bytes, expected_run, expected_out in payloads:
                 with self.subTest(utf8_mode=utf8_mode, stdout_bytes=stdout_bytes):
                     child_code = (
                         f"import sys; sys.stdout.buffer.write({stdout_bytes!r}); "
@@ -543,7 +544,7 @@ class RuntimeCoverageTests(unittest.TestCase):
                     lines = result.stdout.decode("utf-8").strip().splitlines()
                     parsed = json.loads(lines[-1])
                     self.assertEqual(parsed["output"], expected_out)
-                    self.assertIn(expected_out, parsed["stdout"])
+                    self.assertIn(expected_run, parsed["stdout"])
 
     def test_windows_scoop_prerequisite_prompts_installs_when_confirmed_and_continues(self) -> None:
         shim_dir = self.home / "scoop" / "shims"
@@ -718,6 +719,139 @@ class RuntimeCoverageTests(unittest.TestCase):
         self.assertEqual(interactive_calls, [True])
         self.assertEqual(runner.failures, [])
         self.assertTrue(installed_marker.exists())
+
+    def test_windows_refresh_forces_utf8_console_encoding_and_brew_prefix_reaches_runner_path(self) -> None:
+        runner = runtime.Runner("windows")
+        captured_scripts: list[str] = []
+        non_ascii_dir = str(self.home / "Jörg" / "scoop" / "shims")
+        real_run = subprocess.run
+
+        def windows_boundary(command, *args, **kwargs):
+            if isinstance(command, list) and command[0] == "powershell.exe":
+                captured_scripts.append(command[-1])
+                is_text = bool(kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines"))
+                out = f"{non_ascii_dir}\n" if is_text else f"{non_ascii_dir}\n".encode("utf-8")
+                return subprocess.CompletedProcess(command, 0, out, "" if is_text else b"")
+            return real_run(command, *args, **kwargs)
+
+        with mock.patch.object(runtime.subprocess, "run", side_effect=windows_boundary), contextlib.redirect_stdout(io.StringIO()):
+            runner.run(self.python("print('ok')"), "probe", capture=True)
+        self.assertEqual(len(captured_scripts), 1)
+        self.assertIn("[Console]::OutputEncoding", captured_scripts[0])
+        self.assertIn("UTF8Encoding", captured_scripts[0])
+        self.assertTrue(runner.env["PATH"].startswith(non_ascii_dir + os.pathsep))
+
+        custom_brew = self.home / "custom-brew"
+        with mock.patch.dict(os.environ, {"HOMEBREW_PREFIX": str(custom_brew)}):
+            macos_runner = runtime.Runner("macos")
+        self.assertEqual(macos_runner.env["PATH"].split(os.pathsep)[0], str(custom_brew / "bin"))
+
+    def test_scoop_bootstrap_script_traps_iex_break_and_propagates_lastexitcode(self) -> None:
+        install_script = packages._PREREQUISITE_MANAGERS["windows"]["install"]
+        self.assertIn("do {", install_script)
+        self.assertIn("while ($false)", install_script)
+        self.assertIn("$LASTEXITCODE", install_script)
+        self.assertIn("exit $LASTEXITCODE", install_script)
+
+    def test_steps_use_command_matches_invocations_and_ignores_argument_mentions(self) -> None:
+        self.assertTrue(packages._steps_use_command([["scoop", "install", "gh"]], "scoop"))
+        self.assertTrue(packages._steps_use_command([["/opt/homebrew/bin/brew", "install", "gh"]], "brew"))
+        self.assertTrue(packages._steps_use_command(["scoop update rtk; if ($LASTEXITCODE -ne 0) { scoop install rtk }"], "scoop"))
+        self.assertTrue(packages._steps_use_command(["brew upgrade rtk || brew install rtk"], "brew"))
+        self.assertTrue(packages._steps_use_command(["HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade rtk"], "brew"))
+        self.assertFalse(packages._steps_use_command(["echo 'no scoop required'"], "scoop"))
+        self.assertFalse(packages._steps_use_command(["python setup.py brew"], "brew"))
+        self.assertFalse(packages._steps_use_command(["curl -fsSL https://example.com/brew/install.sh | sh"], "brew"))
+
+    def test_prerequisite_failure_paths_and_present_package_configure_verification(self) -> None:
+        configured = self.home / "omp-configured"
+        manifest = {
+            "version": 1,
+            "packages": [
+                {
+                    "name": "Oh My Pi",
+                    "check": self.python("print('omp 1.0.0')"),
+                    "install": {"windows": [["scoop", "install", "oh-my-pi"]]},
+                    "update": {"windows": ["scoop update oh-my-pi; if ($LASTEXITCODE -ne 0) { scoop install oh-my-pi }"]},
+                    "configure": {
+                        "default": [
+                            self.python(
+                                f"from pathlib import Path; Path({str(configured)!r}).write_text('configured', encoding='utf-8')"
+                            )
+                        ]
+                    },
+                },
+                {
+                    "name": "RTK",
+                    "minimumVersion": "0.43",
+                    "check": self.python("print('rtk 0.40.0')"),
+                    "install": {"windows": [["scoop", "install", "rtk"]]},
+                    "update": {"windows": ["scoop update rtk; if ($LASTEXITCODE -ne 0) { scoop install rtk }"]},
+                },
+            ],
+            "skills": [], "marketplaces": [], "plugins": [], "ompExtensions": [],
+            "mcp": {"target": str(self.home / "mcp.json"), "servers": {}},
+        }
+
+        # EOFError on prompt declines cleanly; present healthy Oh My Pi still configures, outdated RTK still fails minimumVersion.
+        runner_eof = runtime.Runner("windows")
+        runner_eof.env["PATH"] = str(self.home / "empty-bin")
+        report_eof = io.StringIO()
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", side_effect=EOFError),
+            contextlib.redirect_stdout(report_eof),
+        ):
+            packages.reconcile_packages(manifest, runner_eof, "update")
+        self.assertTrue(configured.exists())
+        self.assertNotIn("[INACTIVE]", report_eof.getvalue())
+        self.assertIn("Scoop installation declined", "\n".join(runner_eof.failures))
+        self.assertTrue(any(f.startswith("RTK: verification command failed") for f in runner_eof.failures))
+
+        # Bootstrap exit nonzero fails cleanly without duplicate verification error.
+        pkg = {"name": "curl", "check": self.python("import sys; sys.exit(1)"), "install": {"windows": [["scoop", "install", "curl"]]}}
+        real_run = subprocess.run
+
+        def fake_nonzero_bootstrap(command, *args, **kwargs):
+            if isinstance(command, list) and command[0] == "powershell.exe" and "get.scoop.sh" in " ".join(command):
+                is_text = bool(kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines"))
+                msg = "Running the installer as administrator is disabled by default.\n"
+                return subprocess.CompletedProcess(command, 1, msg if is_text else msg.encode("utf-8"), "" if is_text else b"")
+            if isinstance(command, list) and command[0] == "powershell.exe":
+                is_text = bool(kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines"))
+                return subprocess.CompletedProcess(command, 0, "" if is_text else b"", "" if is_text else b"")
+            return real_run(command, *args, **kwargs)
+
+        runner_nonzero = runtime.Runner("windows")
+        runner_nonzero.env["PATH"] = str(self.home / "empty-bin")
+        with (
+            mock.patch.object(runtime.subprocess, "run", side_effect=fake_nonzero_bootstrap),
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="y"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            packages.reconcile_packages(self.manifest(pkg), runner_nonzero, "install")
+        self.assertEqual(len(runner_nonzero.failures), 1)
+        self.assertIn("administrator is disabled", runner_nonzero.failures[0])
+
+        # Bootstrap exits 0 without placing scoop on PATH -> reports verification failed after installation.
+        def fake_silent_bootstrap(command, *args, **kwargs):
+            if isinstance(command, list) and command[0] == "powershell.exe":
+                is_text = bool(kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines"))
+                return subprocess.CompletedProcess(command, 0, "" if is_text else b"", "" if is_text else b"")
+            return real_run(command, *args, **kwargs)
+
+        runner_unverified = runtime.Runner("windows")
+        runner_unverified.env["PATH"] = str(self.home / "empty-bin")
+        with (
+            mock.patch.object(runtime.subprocess, "run", side_effect=fake_silent_bootstrap),
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="y"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            packages.reconcile_packages(self.manifest(pkg), runner_unverified, "install")
+        self.assertEqual(len(runner_unverified.failures), 1)
+        self.assertIn("Scoop: verification failed after installation", runner_unverified.failures[0])
 
 if __name__ == "__main__":
     unittest.main()

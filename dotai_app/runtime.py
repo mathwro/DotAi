@@ -95,7 +95,11 @@ class Runner:
         self.secrets: set[str] = set()
         self._omp_config_cache: dict[str, dict[str, Any]] | None = None
         if self.platform == "macos":
-            brew_candidates = [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+            brew_prefix = os.environ.get("HOMEBREW_PREFIX")
+            brew_candidates = ([Path(brew_prefix) / "bin"] if brew_prefix else []) + [
+                Path("/opt/homebrew/bin"),
+                Path("/usr/local/bin"),
+            ]
         else:
             brew_candidates = []
         candidates = [
@@ -194,6 +198,7 @@ class Runner:
 
     def _refresh_windows_path(self) -> None:
         script = (
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
             "[Environment]::GetEnvironmentVariable('Path','Machine')+';'+"
             "[Environment]::GetEnvironmentVariable('Path','User')"
         )
@@ -228,17 +233,19 @@ class Runner:
             result = subprocess.run(
                 self.argv(command),
                 env=self.env,
-                encoding="utf-8",
-                errors="replace",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
             )
+            raw_stdout = result.stdout
+            raw_stderr = result.stderr
+            stdout = raw_stdout.decode("utf-8") if isinstance(raw_stdout, bytes) else (raw_stdout or "")
+            stderr = raw_stderr.decode("utf-8", errors="replace") if isinstance(raw_stderr, bytes) else (raw_stderr or "")
             if self.verbose:
                 self.say(f"  probe: {self.display_command(command)} (exit {result.returncode})")
-                self._diagnostics(result)
-            return result.stdout.strip() if result.returncode == 0 else ""
-        except OSError as exc:
+                self._diagnostics(subprocess.CompletedProcess(result.args, result.returncode, stdout, stderr))
+            return stdout.strip() if result.returncode == 0 else ""
+        except (OSError, UnicodeError) as exc:
             if self.verbose:
                 self.say(f"  probe: {self.display_command(command)}: {terminal.diagnostic(str(exc), self.secrets)}")
             return ""
