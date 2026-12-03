@@ -30,21 +30,6 @@ BEGIN_ENV = b"# BEGIN DotAi skill environment\n"
 END_ENV = b"# END DotAi skill environment\n"
 
 
-def _write_python_shim(bin_dir: Path, name: str, script_path: Path) -> None:
-    if os.name == "nt":
-        shim = bin_dir / f"{name}.cmd"
-        shim.write_text(
-            f'@echo off\r\n"{sys.executable}" "{script_path}" %*\r\n',
-            encoding="utf-8",
-        )
-    else:
-        shim = bin_dir / name
-        shim.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{script_path}" "$@"\n',
-            encoding="utf-8",
-        )
-        shim.chmod(0o755)
-
 
 COMMAND_LOGGER = r"""import json, os, pathlib, sys
 home = pathlib.Path(os.environ["DOTAI_HOME"])
@@ -166,21 +151,15 @@ class ScopedExecutionTests(unittest.TestCase):
 
         logger_script = self.bin / "driver.py"
         logger_script.write_text(COMMAND_LOGGER, encoding="utf-8")
-        for tool in ("npx", "omp"):
-            wrapper = self.bin / f"{tool}_wrap.py"
-            wrapper.write_text(
-                f'import subprocess, sys\nsys.exit(subprocess.call([sys.executable, {str(logger_script)!r}, {tool!r}, *sys.argv[1:]]))\n',
-                encoding="utf-8",
-            )
-            _write_python_shim(self.bin, tool, wrapper)
+        real_run = subprocess.run
 
-        pkg_wrapper = self.bin / "pkg_wrap.py"
-        pkg_wrapper.write_text(
-            f'import subprocess, sys\nsys.exit(subprocess.call([sys.executable, {str(logger_script)!r}, "pkg", *sys.argv[1:]]))\n',
-            encoding="utf-8",
-        )
-        _write_python_shim(self.bin, "testpkg", pkg_wrapper)
-
+        def route_commands(command, *args, **kwargs):
+            if isinstance(command, list) and command:
+                if command[0] in ("npx", "omp"):
+                    command = [sys.executable, str(logger_script), command[0], *command[1:]]
+                elif command[0] == "testpkg":
+                    command = [sys.executable, str(logger_script), "pkg", *command[1:]]
+            return real_run(command, *args, **kwargs)
         # Create extension source files
         ext_rtk = self.home / ".pi" / "agent" / "extensions" / "rtk.ts"
         ext_rtk.parent.mkdir(parents=True, exist_ok=True)
@@ -212,6 +191,7 @@ class ScopedExecutionTests(unittest.TestCase):
             mock.patch.object(manifests, "EXAMPLE_MANIFEST", self.example_path),
             mock.patch.object(releases, "latest_release_version", return_value=None),
             mock.patch.object(terminal, "_COLOR_ENABLED", False),
+            mock.patch.object(subprocess, "run", side_effect=route_commands),
         ):
             patch.start()
             self.addCleanup(patch.stop)

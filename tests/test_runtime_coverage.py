@@ -675,9 +675,10 @@ class RuntimeCoverageTests(unittest.TestCase):
         brew_dir = self.home / "homebrew" / "bin"
         installed_marker = self.home / "gh-macos-installed"
 
+        brew_script = brew_dir / "brew_driver.py"
+
         def create_brew() -> None:
             brew_dir.mkdir(parents=True, exist_ok=True)
-            brew_script = brew_dir / "brew_driver.py"
             brew_script.write_text(
                 "import sys\nfrom pathlib import Path\n"
                 "if sys.argv[1:] == ['--version']:\n    print('Homebrew 4.4.0')\n    sys.exit(0)\n"
@@ -685,18 +686,7 @@ class RuntimeCoverageTests(unittest.TestCase):
                 "sys.exit(1)\n",
                 encoding="utf-8",
             )
-            if os.name == "nt":
-                (brew_dir / "brew.cmd").write_text(
-                    f'@echo off\r\n"{sys.executable}" "{brew_script}" %*\r\n',
-                    encoding="utf-8",
-                )
-            else:
-                brew_bin = brew_dir / "brew"
-                brew_bin.write_text(
-                    f'#!/bin/sh\nexec "{sys.executable}" "{brew_script}" "$@"\n',
-                    encoding="utf-8",
-                )
-                brew_bin.chmod(0o755)
+
         check_gh = self.python(
             f"import sys; from pathlib import Path; p = Path({str(installed_marker)!r}); "
             "print(p.read_text(encoding='utf-8')) if p.exists() else sys.exit(1)"
@@ -716,10 +706,14 @@ class RuntimeCoverageTests(unittest.TestCase):
                 interactive_calls.append(kwargs.get("stdin") is None)
                 create_brew()
                 return subprocess.CompletedProcess(command, 0, None, None)
+            if isinstance(command, list) and command and command[0] == "brew":
+                if not brew_script.is_file():
+                    raise FileNotFoundError("brew")
+                command = [sys.executable, str(brew_script), *command[1:]]
             return real_run(command, *args, **kwargs)
 
         with (
-            mock.patch.object(runtime.subprocess, "run", side_effect=fake_macos_boundary),
+            mock.patch.object(subprocess, "run", side_effect=fake_macos_boundary),
             mock.patch.object(sys.stdin, "isatty", return_value=True),
             mock.patch("builtins.input", return_value="yes") as prompt_mock,
             contextlib.redirect_stdout(io.StringIO()),

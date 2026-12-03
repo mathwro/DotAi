@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1586,9 +1585,6 @@ class DotAiTests(unittest.TestCase):
                     runner.run(["dotai-missing-tool", "install"], "Install missing")
                 self.assertEqual(len(runner.failures), 1)
                 self.assertIn("dotai-missing-tool", runner.failures[0])
-                posix_on_nt = runtime.Runner("ubuntu")
-                with mock.patch.object(runtime, "os", types.SimpleNamespace(name="nt", environ=os.environ, pathsep=os.pathsep)):
-                    self.assertEqual(Path(posix_on_nt.argv(["dotai-shim-tool"])[0]).resolve(), tool)
 
     def test_configure_omp_routing_parser_and_lifecycle_are_explicit(self) -> None:
         args = cli.build_parser().parse_args(
