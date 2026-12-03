@@ -228,15 +228,15 @@ class ScopedExecutionTests(unittest.TestCase):
                 {
                     "name": "RTK",
                     "minimumVersion": "0.43",
-                    "check": "testpkg check RTK",
-                    "install": {"default": ["testpkg install RTK 0.50.0"]},
-                    "update": {"default": ["testpkg update RTK 0.50.0"]},
+                    "check": ["testpkg", "check", "RTK"],
+                    "install": {"default": [["testpkg", "install", "RTK", "0.50.0"]]},
+                    "update": {"default": [["testpkg", "update", "RTK", "0.50.0"]]},
                 },
                 {
                     "name": "Graphify",
-                    "check": "testpkg check Graphify",
-                    "install": {"default": ["testpkg install Graphify 1.2.0"]},
-                    "update": {"default": ["testpkg update Graphify 1.2.0"]},
+                    "check": ["testpkg", "check", "Graphify"],
+                    "install": {"default": [["testpkg", "install", "Graphify", "1.2.0"]]},
+                    "update": {"default": [["testpkg", "update", "Graphify", "1.2.0"]]},
                 },
             ],
             "skills": [
@@ -543,8 +543,8 @@ class ScopedExecutionTests(unittest.TestCase):
         ambiguous_manifest["packages"].append(
             {
                 "name": "rtk",
-                "check": "testpkg check rtk",
-                "install": {"default": ["testpkg install rtk 1.0"]},
+                "check": ["testpkg", "check", "rtk"],
+                "install": {"default": [["testpkg", "install", "rtk", "1.0"]]},
             }
         )
         # Rename query to "Rtk" so neither exact matches "Rtk"

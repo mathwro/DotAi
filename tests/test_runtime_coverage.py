@@ -677,16 +677,26 @@ class RuntimeCoverageTests(unittest.TestCase):
 
         def create_brew() -> None:
             brew_dir.mkdir(parents=True, exist_ok=True)
-            brew_bin = brew_dir / "brew"
-            brew_bin.write_text(
-                f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+            brew_script = brew_dir / "brew_driver.py"
+            brew_script.write_text(
+                "import sys\nfrom pathlib import Path\n"
                 "if sys.argv[1:] == ['--version']:\n    print('Homebrew 4.4.0')\n    sys.exit(0)\n"
                 f"if sys.argv[1:2] == ['install']:\n    Path({str(installed_marker)!r}).write_text('gh 2.60.0', encoding='utf-8')\n    sys.exit(0)\n"
                 "sys.exit(1)\n",
                 encoding="utf-8",
             )
-            brew_bin.chmod(0o755)
-
+            if os.name == "nt":
+                (brew_dir / "brew.cmd").write_text(
+                    f'@echo off\r\n"{sys.executable}" "{brew_script}" %*\r\n',
+                    encoding="utf-8",
+                )
+            else:
+                brew_bin = brew_dir / "brew"
+                brew_bin.write_text(
+                    f'#!/bin/sh\nexec "{sys.executable}" "{brew_script}" "$@"\n',
+                    encoding="utf-8",
+                )
+                brew_bin.chmod(0o755)
         check_gh = self.python(
             f"import sys; from pathlib import Path; p = Path({str(installed_marker)!r}); "
             "print(p.read_text(encoding='utf-8')) if p.exists() else sys.exit(1)"

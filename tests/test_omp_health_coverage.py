@@ -108,7 +108,7 @@ class OmpHealthCoverageTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
+        self.directory = Path(temporary.name).resolve()
         self.home = self.directory / "home"
         self.project = self.directory / "project"
         self.bin = self.home / ".local" / "bin"
@@ -454,14 +454,15 @@ class OmpHealthCoverageTests(unittest.TestCase):
             self.assertIn("[DRIFT]", report.getvalue())
             self.assertIn(str(self.bin), report.getvalue())
 
-            # Non-executable files alone in ~/.local/bin do not trigger a false PATH warning.
-            (self.bin / "omp.py").chmod(0o644)
-            (self.bin / ".keep").write_text("", encoding="utf-8")
-            quiet_report = io.StringIO()
-            with contextlib.redirect_stdout(quiet_report):
-                self.assertTrue(health.doctor(self.manifest, runtime.Runner("linux")))
-            self.assertNotIn("Shell PATH:", quiet_report.getvalue())
-            (self.bin / "omp.py").chmod(0o755)
+            # Non-executable files alone in ~/.local/bin do not trigger a false PATH warning on Unix.
+            if os.name != "nt":
+                (self.bin / "omp.py").chmod(0o644)
+                (self.bin / ".keep").write_text("", encoding="utf-8")
+                quiet_report = io.StringIO()
+                with contextlib.redirect_stdout(quiet_report):
+                    self.assertTrue(health.doctor(self.manifest, runtime.Runner("linux")))
+                self.assertNotIn("Shell PATH:", quiet_report.getvalue())
+                (self.bin / "omp.py").chmod(0o755)
             win_report = io.StringIO()
             with contextlib.redirect_stdout(win_report):
                 self.write_command("scoop", "import sys\nsys.exit(0)\n")
