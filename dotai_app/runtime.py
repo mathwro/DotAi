@@ -94,7 +94,12 @@ class Runner:
         self.env = os.environ.copy()
         self.secrets: set[str] = set()
         self._omp_config_cache: dict[str, dict[str, Any]] | None = None
+        if self.platform == "macos":
+            brew_candidates = [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+        else:
+            brew_candidates = []
         candidates = [
+            *brew_candidates,
             home_dir() / ".local" / "bin",
             home_dir() / ".cargo" / "bin",
             home_dir() / ".bun" / "bin",
@@ -166,7 +171,8 @@ class Runner:
             result = subprocess.run(
                 self.argv(command),
                 env=self.env,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdin=None if interactive else subprocess.DEVNULL,
                 stdout=None if interactive else subprocess.PIPE,
                 stderr=None if interactive else subprocess.PIPE,
@@ -194,7 +200,8 @@ class Runner:
         try:
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-Command", script],
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -219,7 +226,13 @@ class Runner:
         self.secrets.update(terminal.credential_values(command))
         try:
             result = subprocess.run(
-                self.argv(command), env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
+                self.argv(command),
+                env=self.env,
+                encoding="utf-8",
+                errors="replace",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
             )
             if self.verbose:
                 self.say(f"  probe: {self.display_command(command)} (exit {result.returncode})")

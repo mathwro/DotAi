@@ -20,7 +20,7 @@ Direct execution uses `python3` from `PATH`. If your Python 3.10+ interpreter is
 
 ### Windows PowerShell
 
-Install [Scoop](https://scoop.sh/) first, then run:
+Run in PowerShell:
 
 ```powershell
 git clone https://github.com/mathwro/DotAi.git
@@ -30,7 +30,7 @@ python dotai.py install
 
 If Python is available through the Windows launcher instead, use `py -3 dotai.py install` and replace `python dotai.py` with `py -3 dotai.py` in subsequent commands. If your interpreter is named `python3`, use `python3 dotai.py` instead. The selected interpreter must be Python 3.10 or newer.
 
-Native Windows uses Scoop for all managed package operations; Winget is intentionally not used.
+Native Windows uses [Scoop](https://scoop.sh/) for managed package operations; Winget is intentionally not used. If Scoop is not yet installed (or Homebrew is missing on macOS), `install` and `update` ask whether to install it first before continuing with the remaining components.
 
 ## Optional: configure OMP routing
 

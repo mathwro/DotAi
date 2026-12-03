@@ -501,5 +501,223 @@ class RuntimeCoverageTests(unittest.TestCase):
         self.assertIn("Check/update VersionedTool", report.getvalue())
 
 
+    def test_runner_decodes_utf8_and_non_utf8_bytes_without_readerthread_tracebacks(self) -> None:
+        # Reproduces Windows cp1252 failure on box-drawing UTF-8 (0xe2 0x94 0x90 -> byte 0x90)
+        # and raw non-UTF-8 bytes under C/non-UTF-8 locales.
+        driver = (
+            "import json, sys; from dotai_app import runtime; "
+            "runner = runtime.Runner(sys.argv[2]); "
+            "cmd = [sys.executable, '-c', sys.argv[1]]; "
+            "res = runner.run(cmd, 'box-drawing', capture=True); "
+            "out = runner.output(cmd); "
+            "assert res is not None and res.returncode == 0; "
+            "print(json.dumps({'stdout': res.stdout, 'stderr': res.stderr, 'output': out}))"
+        )
+        payloads = [
+            (b"skills \xe2\x94\x90 installed\n", b"warn \xe2\x94\x90 line\n", "skills ┐ installed"),
+            (b"raw \x90\xff ok\n", b"err \x90\xff\n", "raw \ufffd\ufffd ok"),
+        ]
+        for utf8_mode in ("0", "1"):
+            environment = dict(
+                os.environ,
+                PYTHONUTF8=utf8_mode,
+                PYTHONCOERCECLOCALE="0",
+                LC_ALL="C",
+                PYTHONDONTWRITEBYTECODE="1",
+            )
+            for stdout_bytes, stderr_bytes, expected_out in payloads:
+                with self.subTest(utf8_mode=utf8_mode, stdout_bytes=stdout_bytes):
+                    child_code = (
+                        f"import sys; sys.stdout.buffer.write({stdout_bytes!r}); "
+                        f"sys.stderr.buffer.write({stderr_bytes!r})"
+                    )
+                    result = subprocess.run(
+                        [sys.executable, "-c", driver, child_code, self.platform],
+                        cwd=ROOT,
+                        env=environment,
+                        capture_output=True,
+                        timeout=20,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, b"")
+                    lines = result.stdout.decode("utf-8").strip().splitlines()
+                    parsed = json.loads(lines[-1])
+                    self.assertEqual(parsed["output"], expected_out)
+                    self.assertIn(expected_out, parsed["stdout"])
+
+    def test_windows_scoop_prerequisite_prompts_installs_when_confirmed_and_continues(self) -> None:
+        shim_dir = self.home / "scoop" / "shims"
+        installed_marker = self.home / "gh-installed"
+
+        def create_scoop_and_gh() -> None:
+            shim_dir.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                (shim_dir / "scoop.cmd").write_text(
+                    f'@echo off\r\nif "%1"=="--version" (echo Current Scoop version: 0.5.3 & exit /b 0)\r\n'
+                    f'if "%1"=="install" ("{sys.executable}" -c "from pathlib import Path; Path({str(installed_marker)!r}).write_text(\'gh 2.60.0\', encoding=\'utf-8\')" & exit /b 0)\r\n'
+                    f'exit /b 1\r\n',
+                    encoding="utf-8",
+                )
+            else:
+                scoop_bin = shim_dir / "scoop"
+                scoop_bin.write_text(
+                    f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+                    "if sys.argv[1:] == ['--version']:\n    print('Current Scoop version: 0.5.3')\n    sys.exit(0)\n"
+                    f"if sys.argv[1:2] == ['install']:\n    Path({str(installed_marker)!r}).write_text('gh 2.60.0', encoding='utf-8')\n    sys.exit(0)\n"
+                    "sys.exit(1)\n",
+                    encoding="utf-8",
+                )
+                scoop_bin.chmod(0o755)
+
+        check_gh = self.python(
+            f"import sys; from pathlib import Path; p = Path({str(installed_marker)!r}); "
+            "print(p.read_text(encoding='utf-8')) if p.exists() else sys.exit(1)"
+        )
+        package = {
+            "name": "GitHub CLI",
+            "check": check_gh,
+            "install": {"windows": [["scoop", "install", "gh"]]},
+        }
+        runner = runtime.Runner("windows")
+        runner.env["PATH"] = str(shim_dir)
+        real_run = subprocess.run
+
+        def fake_windows_boundary(command, *args, **kwargs):
+            if isinstance(command, list) and command[0] == "powershell.exe":
+                joined = " ".join(command)
+                is_text = bool(kwargs.get("text") or kwargs.get("encoding") or kwargs.get("universal_newlines"))
+                if "get.scoop.sh" in joined:
+                    create_scoop_and_gh()
+                    out = "Scoop was installed successfully!\n" if is_text else b"Scoop was installed successfully!\n"
+                    err = "" if is_text else b""
+                    return subprocess.CompletedProcess(command, 0, out, err)
+                if "GetEnvironmentVariable" in joined:
+                    out = f"{shim_dir}\n" if is_text else f"{shim_dir}\n".encode("utf-8")
+                    err = "" if is_text else b""
+                    return subprocess.CompletedProcess(command, 0, out, err)
+            return real_run(command, *args, **kwargs)
+
+        report = io.StringIO()
+        with (
+            mock.patch.object(runtime.subprocess, "run", side_effect=fake_windows_boundary),
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="y") as prompt_mock,
+            contextlib.redirect_stdout(report),
+        ):
+            packages.reconcile_packages(self.manifest(package), runner, "install")
+        prompt_mock.assert_called_once()
+        self.assertEqual(runner.failures, [])
+        self.assertTrue(installed_marker.exists())
+        self.assertIn("Install Scoop", report.getvalue())
+
+    def test_windows_scoop_prerequisite_declined_or_noninteractive_fails_cleanly_without_prompt_loop(self) -> None:
+        check_missing = self.python("import sys; sys.exit(1)")
+        manifest = {
+            "version": 1,
+            "packages": [
+                {"name": "curl", "check": check_missing, "install": {"windows": [["scoop", "install", "curl"]]}},
+                {"name": "GitHub CLI", "check": check_missing, "install": {"windows": [["scoop", "install", "gh"]]}},
+                {
+                    "name": "Graphify",
+                    "check": self.python("print('graphify 1.0.0')"),
+                    "install": {"default": [self.python("pass")]},
+                },
+            ],
+            "skills": [], "marketplaces": [], "plugins": [], "ompExtensions": [],
+            "mcp": {"target": str(self.home / "mcp.json"), "servers": {}},
+        }
+
+        # Declined interactive prompt asks once, skips Scoop-dependent packages, and still checks non-Scoop packages.
+        runner_declined = runtime.Runner("windows")
+        runner_declined.env["PATH"] = str(self.home / "empty-bin")
+        report_declined = io.StringIO()
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="n") as prompt_mock,
+            contextlib.redirect_stdout(report_declined),
+        ):
+            packages.reconcile_packages(manifest, runner_declined, "install")
+        prompt_mock.assert_called_once()
+        self.assertEqual(len(runner_declined.failures), 1)
+        self.assertIn("Scoop", runner_declined.failures[0])
+        self.assertIn("[OK] Graphify: already installed", report_declined.getvalue())
+        self.assertNotIn("command not found: scoop", report_declined.getvalue())
+
+        # Non-interactive stdin does not prompt and fails cleanly.
+        runner_non_tty = runtime.Runner("windows")
+        runner_non_tty.env["PATH"] = str(self.home / "empty-bin")
+        report_non_tty = io.StringIO()
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=False),
+            mock.patch("builtins.input") as uncalled_prompt,
+            contextlib.redirect_stdout(report_non_tty),
+        ):
+            packages.reconcile_packages(manifest, runner_non_tty, "install")
+        uncalled_prompt.assert_not_called()
+        self.assertEqual(len(runner_non_tty.failures), 1)
+        self.assertIn("Scoop", runner_non_tty.failures[0])
+
+        # Dry run previews Scoop installation without prompting or failing.
+        runner_dry = runtime.Runner("windows", dry_run=True)
+        runner_dry.env["PATH"] = str(self.home / "empty-bin")
+        report_dry = io.StringIO()
+        with (
+            mock.patch("builtins.input") as dry_prompt,
+            contextlib.redirect_stdout(report_dry),
+        ):
+            packages.reconcile_packages(manifest, runner_dry, "install")
+        dry_prompt.assert_not_called()
+        self.assertEqual(runner_dry.failures, [])
+        self.assertIn("Install Scoop", report_dry.getvalue())
+
+    def test_macos_homebrew_prerequisite_prompts_with_interactive_install_or_skips_cleanly(self) -> None:
+        brew_dir = self.home / "homebrew" / "bin"
+        installed_marker = self.home / "gh-macos-installed"
+
+        def create_brew() -> None:
+            brew_dir.mkdir(parents=True, exist_ok=True)
+            brew_bin = brew_dir / "brew"
+            brew_bin.write_text(
+                f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+                "if sys.argv[1:] == ['--version']:\n    print('Homebrew 4.4.0')\n    sys.exit(0)\n"
+                f"if sys.argv[1:2] == ['install']:\n    Path({str(installed_marker)!r}).write_text('gh 2.60.0', encoding='utf-8')\n    sys.exit(0)\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            brew_bin.chmod(0o755)
+
+        check_gh = self.python(
+            f"import sys; from pathlib import Path; p = Path({str(installed_marker)!r}); "
+            "print(p.read_text(encoding='utf-8')) if p.exists() else sys.exit(1)"
+        )
+        package = {
+            "name": "GitHub CLI",
+            "check": check_gh,
+            "install": {"macos": [["brew", "install", "gh"]]},
+        }
+        runner = runtime.Runner("macos")
+        runner.env["PATH"] = str(brew_dir)
+        real_run = subprocess.run
+        interactive_calls: list[bool] = []
+
+        def fake_macos_boundary(command, *args, **kwargs):
+            if isinstance(command, list) and command[0] == "/bin/sh" and "Homebrew/install" in command[-1]:
+                interactive_calls.append(kwargs.get("stdin") is None)
+                create_brew()
+                return subprocess.CompletedProcess(command, 0, None, None)
+            return real_run(command, *args, **kwargs)
+
+        with (
+            mock.patch.object(runtime.subprocess, "run", side_effect=fake_macos_boundary),
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="yes") as prompt_mock,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            packages.reconcile_packages(self.manifest(package), runner, "install")
+        prompt_mock.assert_called_once()
+        self.assertEqual(interactive_calls, [True])
+        self.assertEqual(runner.failures, [])
+        self.assertTrue(installed_marker.exists())
+
 if __name__ == "__main__":
     unittest.main()

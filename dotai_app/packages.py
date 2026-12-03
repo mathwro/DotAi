@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 import re
 import subprocess
+import sys
 from . import manifest as manifests
 from . import runtime
 from . import terminal
@@ -12,6 +13,72 @@ from . import terminal
 
 PACKAGE_VERSION_PATTERN = re.compile(r"(?<![\w.])v?(\d+)\.(\d+)(?:\.(\d+))?(?![\w.-])")
 
+
+_PREREQUISITE_MANAGERS: dict[str, dict[str, Any]] = {
+    "windows": {
+        "name": "Scoop",
+        "binary": "scoop",
+        "check": ["scoop", "--version"],
+        "install": (
+            "Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force; "
+            "Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression"
+        ),
+        "interactive": False,
+        "manual": "Install Scoop from https://scoop.sh/ and retry.",
+    },
+    "macos": {
+        "name": "Homebrew",
+        "binary": "brew",
+        "check": ["brew", "--version"],
+        "install": '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
+        "interactive": True,
+        "manual": "Install Homebrew from https://brew.sh/ and retry.",
+    },
+}
+
+
+def _steps_use_command(steps: Any, binary: str) -> bool:
+    pattern = re.compile(rf"(?<![\w./\\-]){re.escape(binary)}(?:\.cmd|\.exe|\.ps1)?(?![\w.-])", re.I)
+    for step in steps or []:
+        if isinstance(step, list) and step:
+            first = str(step[0]).lower()
+            if first in {binary, f"{binary}.cmd", f"{binary}.exe", f"{binary}.ps1"}:
+                return True
+        elif isinstance(step, str) and pattern.search(step):
+            return True
+    return False
+
+
+def _ensure_prerequisite_manager(runner: runtime.Runner, manager: dict[str, Any]) -> bool:
+    name = manager["name"]
+    if runner.succeeds(manager["check"]):
+        return True
+    if runner.dry_run:
+        runner.run(manager["install"], f"Install {name}", interactive=manager["interactive"])
+        return True
+    if not sys.stdin.isatty():
+        detail = f"{name} is required on {runner.platform} but is not installed ({manager['manual']})"
+        runner.failures.append(detail)
+        runner.say(f"{terminal.badge('FAIL')} {detail}")
+        return False
+    try:
+        answer = input(f"{name} is required to install packages on {runner.platform}, but was not found. Install {name} now? [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip().lower() not in {"y", "yes"}:
+        detail = f"{name} installation declined; required packages on {runner.platform} cannot be installed ({manager['manual']})"
+        runner.failures.append(detail)
+        runner.say(f"{terminal.badge('FAIL')} {detail}")
+        return False
+    result = runner.run(manager["install"], f"Install {name}", interactive=manager["interactive"])
+    if result is None or result.returncode != 0:
+        return False
+    if not runner.succeeds(manager["check"]):
+        detail = f"{name}: verification failed after installation ({manager['manual']})"
+        runner.failures.append(detail)
+        runner.say(f"{terminal.badge('FAIL')} {detail}")
+        return False
+    return True
 
 def _run_probe(runner: runtime.Runner, command: Any) -> tuple[bool, str, str]:
     if not command:
@@ -93,6 +160,8 @@ def reconcile_packages(
     force: bool = False,
     include_dependencies: bool = False,
 ) -> None:
+    manager = _PREREQUISITE_MANAGERS.get(runner.platform)
+    manager_ready: bool | None = None
     for package in manifest["packages"]:
         name = package["name"]
         if package_check is _DEFAULT_PACKAGE_CHECK:
@@ -122,6 +191,12 @@ def reconcile_packages(
                 runner.say(f"{terminal.badge('FAIL')} {name}: unsupported platform {runner.platform}")
                 continue
             else:
+                if manager is not None and _steps_use_command(steps, manager["binary"]):
+                    if manager_ready is None:
+                        manager_ready = _ensure_prerequisite_manager(runner, manager)
+                    if not manager_ready:
+                        runner.say(f"{terminal.badge('INACTIVE')} {name}: skipped ({manager['name']} unavailable)")
+                        continue
                 label = f"Check/update {name}" if operation == "update" else f"Install {name}"
                 runtime.run_steps(steps, runner, label)
         if package.get("configure"):
