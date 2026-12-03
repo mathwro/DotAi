@@ -123,8 +123,8 @@ class Runner:
                 return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", text]
             return ["/bin/sh", "-c", text]
         argv = [self._format(str(part)) for part in command]
-        if self.platform == "windows" and argv:
-            # CreateProcess neither applies PATHEXT (scoop.cmd, npx.cmd) nor searches the child's PATH.
+        if (self.platform == "windows" or os.name == "nt") and argv:
+            # Windows CreateProcess neither applies PATHEXT (scoop.cmd, npx.cmd) nor searches the child's PATH.
             argv[0] = shutil.which(argv[0], path=self.env["PATH"]) or argv[0]
         return argv
 
