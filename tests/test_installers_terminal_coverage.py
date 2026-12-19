@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -430,6 +431,28 @@ class TerminalRenderingTests(unittest.TestCase):
     def setUp(self) -> None:
         previous = terminal._COLOR_ENABLED
         self.addCleanup(setattr, terminal, "_COLOR_ENABLED", previous)
+
+    def test_command_hint_keeps_manifest_and_target_as_single_arguments(self) -> None:
+        path = Path("my stacks") / "local.json"
+        hint = terminal.command_hint(path, "update", "packages", "Test CLI", include_dependencies=True)
+        invocation = ["python", "dotai.py"] if os.name == "nt" else ["./dotai.py"]
+        self.assertEqual(shlex.split(hint), [
+            *invocation, "--manifest", str(path), "update", "--only", "packages",
+            "--target", "Test CLI", "--include-dependencies",
+        ])
+
+    def test_command_hint_never_suggests_a_broader_command_for_unsafe_input(self) -> None:
+        for path, target in (
+            (Path("custom.json"), "tool;echo injected"),
+            (Path("$(echo injected).json"), "Tool"),
+            (Path("local.json"), "--help"),
+        ):
+            with self.subTest(path=path, target=target):
+                hint = terminal.command_hint(path, "update", "packages", target, include_dependencies=True)
+                self.assertNotIn("dotai.py", hint)
+                self.assertNotIn("injected", hint)
+                for option in ("--manifest", "--only packages", "--target", "--include-dependencies"):
+                    self.assertIn(option, hint)
 
     def test_color_policy_renders_precedence(self) -> None:
         cases = (

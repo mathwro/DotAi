@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
 from typing import Any, Iterable
 import os
@@ -72,6 +73,38 @@ def badge(label: str) -> str:
 
 def heading(text: str) -> str:
     return styled(text, "blue", "bold")
+
+
+def command_hint(
+    manifest_path: Path | None, command: str, section: str | None = None,
+    target: str | None = None, *, include_dependencies: bool = False,
+) -> str:
+    """Format a trusted command and section without expanding user-supplied arguments."""
+    windows = os.name == "nt"
+    invocation = "python dotai.py" if windows else "./dotai.py"
+    if section:
+        command += f" --only {section}"
+    extra = " --include-dependencies" if include_dependencies else ""
+    manifest = str(manifest_path) if manifest_path is not None else None
+    for value in (manifest, target):
+        if value is None:
+            continue
+        safe = value.replace("\\", "/") if windows else value
+        if safe.startswith("-") or not re.fullmatch(r"[\w./:@+ -]+", safe) or value.endswith("\\"):
+            # Never offer a copyable command with a wider scope than the original.
+            scope = " with the same --manifest" if manifest is not None else ""
+            if target is not None:
+                scope += " and --target" if scope else " with the same --target"
+            return f"use {command}{extra}{scope}"
+
+    def argument(value: str) -> str:
+        return f'"{value}"' if " " in value or value.startswith("@") else value
+
+    if manifest is not None:
+        invocation += f" --manifest {argument(manifest)}"
+    if target is not None:
+        command += f" --target {argument(target)}"
+    return f"{invocation} {command}{extra}"
 
 
 _SECRET_NAME = re.compile(r"token|password|passwd|secret|credential|authorization|cookie|(?:api|access|private)[_-]?key", re.I)
