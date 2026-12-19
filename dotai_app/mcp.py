@@ -113,7 +113,9 @@ def server_satisfies(found: dict[str, Any], required: dict[str, Any]) -> bool:
     return True
 
 
-def sync_mcp(manifest: dict[str, Any], runner: runtime.Runner) -> bool:
+def sync_mcp(
+    manifest: dict[str, Any], runner: runtime.Runner, unselected_servers: dict[str, Any] | None = None,
+) -> bool:
     target, mcp = desired_mcp(manifest)
     existing = load_mcp_config(target)
     servers = dict(existing.get("mcpServers", {}))
@@ -121,6 +123,15 @@ def sync_mcp(manifest: dict[str, Any], runner: runtime.Runner) -> bool:
     changes = 0
     conflicts: list[str] = []
     used: set[tuple[Path, str, str]] = set()
+    if unselected_servers:
+        # Keep these slots available for healthy matches, but never repurpose them as writable aliases.
+        for alias, found, path, section, enabled in discovered:
+            if path != target or section != "mcpServers" or alias in mcp["servers"]:
+                continue
+            if alias in unselected_servers or (
+                enabled and any(server_satisfies(found, other) for other in unselected_servers.values())
+            ):
+                used.add((path, section, alias))
     for name, required in mcp["servers"].items():
         match = next(
             ((path, section, alias) for alias, found, path, section, enabled in discovered if enabled and server_satisfies(found, required)),

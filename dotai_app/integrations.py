@@ -327,13 +327,14 @@ def scope_manifest(
     servers = manifest.get("mcp", {}).get("servers", {})
     extensions = manifest.get("ompExtensions", [])
 
+    narrowed_sections: set[str] = set()
     for ident in targets:
-        matched = False
+        matches: list[str] = []
         if "packages" in active_sections:
             exact_pkgs = [idx for idx, pkg in enumerate(packages) if pkg.get("name") == ident]
             if exact_pkgs:
                 pkg_indices.update(exact_pkgs)
-                matched = True
+                matches.append("packages")
             else:
                 lower = ident.lower()
                 ci_pkgs = [idx for idx, pkg in enumerate(packages) if str(pkg.get("name", "")).lower() == lower]
@@ -341,28 +342,26 @@ def scope_manifest(
                     raise runtime.DotAiError(f"Ambiguous target: {ident}")
                 if len(ci_pkgs) == 1:
                     pkg_indices.update(ci_pkgs)
-                    matched = True
+                    matches.append("packages")
         if "skills" in active_sections:
             s_matches = _match_skill_target(skills, ident)
             if s_matches:
                 skill_indices.update(s_matches)
-                matched = True
+                matches.append("skills")
         if "plugins" in active_sections:
             mp_hit = [mp["name"] for mp in marketplaces if mp.get("name") == ident]
             plug_hit = [idx for idx, plug in enumerate(plugins) if plug.get("id") == ident]
-            if mp_hit:
+            if mp_hit or plug_hit:
+                matches.append("plugins")
                 mp_names.update(mp_hit)
-                matched = True
-            if plug_hit:
                 plugin_indices.update(plug_hit)
                 for idx in plug_hit:
                     ref_mp = str(plugins[idx].get("id", "")).partition("@")[2]
                     if ref_mp:
                         mp_names.add(ref_mp)
-                matched = True
         if "mcp" in active_sections and ident in servers:
             mcp_names.add(ident)
-            matched = True
+            matches.append("mcp")
         if "extensions" in active_sections:
             ident_norm = omp_config.extension_identity(ident)
             ext_hit = [
@@ -371,21 +370,14 @@ def scope_manifest(
             ]
             if ext_hit:
                 ext_indices.update(ext_hit)
-                matched = True
-        if not matched:
+                matches.append("extensions")
+        if not matches:
             raise runtime.DotAiError(f"Unknown target {ident!r} in active sections")
-
-    narrowed_sections: set[str] = set()
-    if pkg_indices:
-        narrowed_sections.add("packages")
-    if skill_indices:
-        narrowed_sections.add("skills")
-    if mp_names or plugin_indices:
-        narrowed_sections.add("plugins")
-    if mcp_names:
-        narrowed_sections.add("mcp")
-    if ext_indices:
-        narrowed_sections.add("extensions")
+        if len(matches) > 1:
+            raise runtime.DotAiError(
+                f"Ambiguous target {ident!r} matches {', '.join(matches)}; use --only to select one section"
+            )
+        narrowed_sections.add(matches[0])
 
     scoped = dict(manifest)
     scoped["packages"] = [pkg for idx, pkg in enumerate(packages) if idx in pkg_indices]

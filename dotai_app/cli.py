@@ -270,11 +270,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "platform":
         terminal.say(platform_name)
         return 0
-    if args.command in {"install", "status", "sync"}:
-        if getattr(args, "dry_run", False):
-            releases.print_release_notice(persist_cache=False)
-        else:
-            releases.print_release_notice()
     if args.command == "init":
         try:
             if not manifests.initialize_manifest(args.manifest, allow_custom=True):
@@ -328,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     active_sections: set[str] | None = None
     preserve_skill_env = False
+    unselected_mcp_servers = None
     if is_scoped:
         try:
             scoped_manifest, active_sections = integrations.scope_manifest(
@@ -337,7 +333,14 @@ def main(argv: list[str] | None = None) -> int:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
         preserve_skill_env = len(scoped_manifest["skills"]) < len(manifest["skills"])
+        if targets and "mcp" in active_sections and args.command != "status":
+            selected = scoped_manifest["mcp"]["servers"]
+            unselected_mcp_servers = {
+                name: server for name, server in manifest["mcp"]["servers"].items() if name not in selected
+            }
         manifest = scoped_manifest
+    if args.command in {"install", "status", "sync"}:
+        releases.print_release_notice(persist_cache=not runner.dry_run)
     if args.command == "status":
         return 0 if health.print_status(manifest, runner, sections=active_sections) else 1
     if args.command == "doctor":
@@ -403,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
             managed_baseline=managed_baseline,
             active_sections=active_sections,
             preserve_skill_env=preserve_skill_env,
+            unselected_mcp_servers=unselected_mcp_servers,
         )
     return reconciliation.reconcile(
         manifest,
@@ -416,4 +420,5 @@ def main(argv: list[str] | None = None) -> int:
         managed_baseline=managed_baseline,
         active_sections=active_sections,
         preserve_skill_env=preserve_skill_env,
+        unselected_mcp_servers=unselected_mcp_servers,
     )

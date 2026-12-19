@@ -500,6 +500,26 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertEqual(code_full, 1)
         self.assertIn("mslearn", out_full)
 
+    def test_target_mcp_preserves_other_workspace_under_declared_name_or_alias(self) -> None:
+        command = {"type": "stdio", "command": "python3", "args": ["-m", "tools"]}
+        first = {**command, "cwd": "/workspace/first"}
+        second = {**command, "cwd": "/workspace/second", "timeout": 30}
+        self.manifest_data["mcp"]["servers"] = {"first": first, "second": second}
+        self.write_manifests(self.manifest_data)
+
+        for name, existing in (("second", {**second, "timeout": 5}), ("local-alias", second)):
+            with self.subTest(name=name):
+                original = json.dumps({"mcpServers": {name: existing}})
+                self.mcp_target.write_text(original, encoding="utf-8")
+                code, _, err = self.run_cli(["sync", "--target", "first", "--dry-run"])
+                self.assertEqual(code, 0, msg=err)
+                self.assertEqual(self.mcp_target.read_text(encoding="utf-8"), original)
+
+                code, _, err = self.run_cli(["sync", "--target", "first"])
+                self.assertEqual(code, 0, msg=err)
+                servers = json.loads(self.mcp_target.read_text(encoding="utf-8"))["mcpServers"]
+                self.assertEqual(servers, {"first": first, name: existing})
+
     def test_target_plugin_keeps_referenced_marketplace_and_skips_unrelated_plugins(self) -> None:
         code, _, err = self.run_cli(["sync", "--target", "review@team"])
         self.assertEqual(code, 0, msg=err)
@@ -574,6 +594,36 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertEqual(code_skill, 2)
         self.assertIn("Ambiguous", err_skill)
         self.assertEqual(self.logged_commands(), [])
+
+    def test_cross_section_target_requires_only_before_running_any_target(self) -> None:
+        server = {"type": "http", "url": "https://example.test/rtk"}
+        self.manifest_data["mcp"]["servers"]["RTK"] = server
+        self.write_manifests(self.manifest_data)
+        before = self.mcp_target.read_bytes()
+        for command in ("install", "update", "status"):
+            with self.subTest(command=command):
+                code, _, err = self.run_cli([command, "--target", "context7", "--target", "RTK"])
+                self.assertEqual(code, 2)
+                self.assertIn("Ambiguous target", err)
+                self.assertIn("packages", err)
+                self.assertIn("mcp", err)
+                self.assertEqual(self.logged_commands(), [])
+                self.assertEqual(self.mcp_target.read_bytes(), before)
+                self.assertFalse((self.root / "state").exists())
+
+        code, _, err = self.run_cli(["install", "--only", "mcp", "--target", "RTK"])
+        self.assertEqual(code, 0, msg=err)
+        self.assertEqual(self.logged_commands(), [])
+        self.assertEqual(json.loads(self.mcp_target.read_text(encoding="utf-8"))["mcpServers"], {"RTK": server})
+
+    def test_sync_rejects_target_shared_by_skill_and_marketplace(self) -> None:
+        self.manifest_data["marketplaces"].append({"name": "commit-and-document", "source": "owner/team"})
+        self.write_manifests(self.manifest_data)
+        code, _, err = self.run_cli(["sync", "--target", "commit-and-document"])
+        self.assertEqual(code, 2)
+        self.assertIn("Ambiguous target", err)
+        self.assertEqual(self.logged_commands(), [])
+        self.assertFalse(self.env_target.exists())
 
     def test_scoped_reconcile_does_not_initialize_partial_recommendation_baselines(self) -> None:
         # Pre-seed a full baseline with both RTK & Graphify and both skills, or run from clean state:

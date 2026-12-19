@@ -27,6 +27,7 @@ def reconcile(
     managed_baseline: dict[str, Any] | None = None,
     active_sections: set[str] | None = None,
     preserve_skill_env: bool = False,
+    unselected_mcp_servers: dict[str, Any] | None = None,
 ) -> int:
     if mode != "sync" and (active_sections is None or "packages" in active_sections):
         package_manager.reconcile_packages(manifest, runner, mode, force, include_dependencies)
@@ -43,7 +44,7 @@ def reconcile(
         omp_config.reconcile_plugins(manifest, runner, "install" if mode == "sync" else mode)
     if active_sections is None or "mcp" in active_sections:
         try:
-            mcp_config.sync_mcp(manifest, runner)
+            mcp_config.sync_mcp(manifest, runner, unselected_mcp_servers)
         except (OSError, runtime.DotAiError) as exc:
             runner.failures.append(str(exc))
             runner.say(f"{terminal.badge('FAIL')} MCP: {exc}")
