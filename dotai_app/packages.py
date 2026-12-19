@@ -203,14 +203,25 @@ def reconcile_packages(
                 runner.say(f"{terminal.badge('FAIL')} {name}: unsupported platform {runner.platform}")
                 continue
             else:
-                label = f"Check/update {name}" if operation == "update" else f"Install {name}"
-                if runner.planning and not present:
-                    label += " (not detected)"
-                elif runner.planning and "minimumVersion" in package:
-                    match = PACKAGE_VERSION_PATTERN.search(version)
-                    current = match.group() if match else "unknown"
-                    label += f" (current {current}, minimum {package['minimumVersion']})"
-                runtime.run_steps(steps, runner, label)
+                skip_steps = False
+                if manager is not None and _steps_use_command(steps, manager["binary"]):
+                    if manager_ready is None:
+                        manager_ready = _ensure_prerequisite_manager(runner, manager)
+                    if not manager_ready:
+                        badge = "MISSING" if not present else "FAIL"
+                        runner.say(f"{terminal.badge(badge)} {name}: {operation} skipped ({manager['name']} unavailable)")
+                        if not present:
+                            continue
+                        skip_steps = True
+                if not skip_steps:
+                    label = f"Check/update {name}" if operation == "update" else f"Install {name}"
+                    if runner.planning and not present:
+                        label += " (not detected)"
+                    elif runner.planning and "minimumVersion" in package:
+                        match = PACKAGE_VERSION_PATTERN.search(version)
+                        current = match.group() if match else "unknown"
+                        label += f" (current {current}, minimum {package['minimumVersion']})"
+                    runtime.run_steps(steps, runner, label)
         if package.get("configure"):
             configure_steps = runtime.selected(package["configure"], runner.platform)
             if manager is None or manager_ready is not False or not _steps_use_command(configure_steps, manager["binary"]):

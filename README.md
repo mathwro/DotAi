@@ -4,7 +4,7 @@ Set up the same AI development environment on macOS, Ubuntu, Arch Linux, WSL or 
 
 ## Quick start
 
-You need Git and Python 3.10+ on your `PATH`. On macOS, install [Homebrew](https://brew.sh/) first. On native Windows, install [Scoop](https://scoop.sh/).
+You need Git and Python 3.10+ on your `PATH`. If [Homebrew](https://brew.sh/) on macOS or [Scoop](https://scoop.sh/) on Windows is missing, `apply` and `update` ask before installing it in an interactive terminal.
 
 **macOS, Linux or WSL**
 
