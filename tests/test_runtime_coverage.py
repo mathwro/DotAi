@@ -757,6 +757,46 @@ class RuntimeCoverageTests(unittest.TestCase):
         self.assertIn("$LASTEXITCODE", install_script)
         self.assertIn("exit $LASTEXITCODE", install_script)
 
+    def test_baseline_manager_updates_never_retry_as_install(self) -> None:
+        baseline = json.loads((ROOT / "stack.example.json").read_text(encoding="utf-8"))
+        by_name = {pkg["name"]: pkg for pkg in baseline["packages"]}
+        for platform in ("windows", "macos", "ubuntu", "arch"):
+            targets = {"Graphify": ["uv", "tool", "upgrade", "--python", "3.13", "graphifyy"]}
+            if platform in ("windows", "macos"):
+                for name, scoop, brew in (
+                    ("Node.js", "nodejs-lts", "node"), ("Oh My Pi", "oh-my-pi", "can1357/tap/omp"),
+                    ("RTK", "rtk", "rtk"), ("uv", "uv", "uv"),
+                ):
+                    targets[name] = ["scoop", "update", scoop] if platform == "windows" else ["brew", "upgrade", brew]
+            for name, upgrade in targets.items():
+                package = by_name[name]
+                for missing, failure in ((False, ""), (False, "network offline"), (False, "not managed"), (True, "")):
+                    with self.subTest(platform=platform, name=name, missing=missing, failure=failure):
+                        runner = runtime.Runner(platform)
+                        runner.env["PATH"] = str(self.home / "empty-bin")
+                        calls = []
+
+                        def manager(argv, **kwargs):
+                            if argv == package["check"]:
+                                return subprocess.CompletedProcess(argv, int(missing and not calls), b"1.0.0", b"")
+                            if argv[1] in ("--version", "config", "init"):
+                                return subprocess.CompletedProcess(argv, 0, b"", b"")
+                            calls.append(argv)
+                            return subprocess.CompletedProcess(argv, 17 if failure else 0, "", failure)
+
+                        with (
+                            mock.patch.object(subprocess, "run", side_effect=manager),
+                            mock.patch.object(runner, "_refresh_windows_path"),
+                            contextlib.redirect_stdout(io.StringIO()),
+                        ):
+                            packages.reconcile_packages({"packages": [package]}, runner, "update", include_dependencies=True)
+                        expected = runtime.selected(package["install"], platform) if missing else [upgrade]
+                        self.assertEqual(calls, expected)
+                        if failure:
+                            self.assertIn(f"exit 17: {failure}", "\n".join(runner.failures))
+                        else:
+                            self.assertEqual(runner.failures, [])
+
     def test_steps_use_command_matches_invocations_and_ignores_argument_mentions(self) -> None:
         self.assertTrue(packages._steps_use_command([["scoop", "install", "gh"]], "scoop"))
         self.assertTrue(packages._steps_use_command([["/opt/homebrew/bin/brew", "install", "gh"]], "brew"))
@@ -776,7 +816,7 @@ class RuntimeCoverageTests(unittest.TestCase):
                     "name": "Oh My Pi",
                     "check": self.python("print('omp 1.0.0')"),
                     "install": {"windows": [["scoop", "install", "oh-my-pi"]]},
-                    "update": {"windows": ["scoop update oh-my-pi; if ($LASTEXITCODE -ne 0) { scoop install oh-my-pi }"]},
+                    "update": {"windows": [["scoop", "update", "oh-my-pi"]]},
                     "configure": {
                         "default": [
                             self.python(
@@ -790,7 +830,7 @@ class RuntimeCoverageTests(unittest.TestCase):
                     "minimumVersion": "0.43",
                     "check": self.python("print('rtk 0.40.0')"),
                     "install": {"windows": [["scoop", "install", "rtk"]]},
-                    "update": {"windows": ["scoop update rtk; if ($LASTEXITCODE -ne 0) { scoop install rtk }"]},
+                    "update": {"windows": [["scoop", "update", "rtk"]]},
                 },
             ],
             "skills": [], "marketplaces": [], "plugins": [], "ompExtensions": [],
