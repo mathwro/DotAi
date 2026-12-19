@@ -57,3 +57,32 @@ jobs:
             coverage.xml
             htmlcov/
           if-no-files-found: error
+
+  publish:
+    needs: [tests, coverage]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - name: Publish only a reviewed release version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(python3 scripts/release.py verify)
+          if [ -z "$tag" ]; then exit 0; fi
+          existing=$(git ls-remote --refs origin "refs/tags/$tag")
+          if [ -z "$existing" ]; then
+            git push origin "$GITHUB_SHA:refs/tags/$tag"
+          elif [ "${existing%%[[:space:]]*}" != "$GITHUB_SHA" ]; then
+            echo "::error::Existing tag points to another commit"
+            exit 1
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            tail -n +2 RELEASE_NOTES.md > "$RUNNER_TEMP/notes.md"
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
