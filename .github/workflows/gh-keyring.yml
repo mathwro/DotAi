@@ -1,0 +1,65 @@
+name: GitHub CLI APT keyring
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 7 * * 1'
+
+concurrency: github-cli-keyring
+permissions: {}
+
+jobs:
+  review:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      MAINTAINER: ${{ vars.KEYRING_MAINTAINER || github.repository_owner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Compare keyring with published checksum and fingerprints
+        id: check
+        run: |
+          python3 scripts/check_gh_keyring.py --prepare > "$RUNNER_TEMP/review.md"
+          cat "$RUNNER_TEMP/review.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Exercise candidate before proposing it
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          python3 -m unittest discover -s tests -p test_gh_keyring.py
+          python3 tests/test_installers_terminal_coverage.py GithubCliRecipeTests
+      - name: Request manual review
+        if: steps.check.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: automation/gh-apt-keyring
+          draft: true
+          assignees: ${{ env.MAINTAINER }}
+          title: 'Review GitHub CLI APT signing key change'
+          commit-message: 'chore: refresh GitHub CLI APT keyring for review'
+          body-path: ${{ runner.temp }}/review.md
+          add-paths: |
+            installers/githubcli-archive-keyring.gpg
+            installers/githubcli-archive-keyring.sha256
+      - name: Notify maintainer if verification or PR creation failed
+        if: failure() && steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title='GitHub CLI APT keyring needs manual attention'
+          existing=$(gh issue list --state open --author 'app/github-actions' --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            {
+              echo "Review the [failed verification or draft PR request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). No signing key was adopted."
+              echo
+              cat "$RUNNER_TEMP/review.md"
+              echo
+              echo 'To prepare the change on a local review branch, run `python3 scripts/check_gh_keyring.py --prepare`. This stops if verification fails.'
+            } > "$RUNNER_TEMP/alert.md"
+            gh issue create --title "$title" --assignee "$MAINTAINER" --body-file "$RUNNER_TEMP/alert.md"
+          fi
