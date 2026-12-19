@@ -19,13 +19,15 @@ def reconcile_plugins(manifest: dict[str, Any], runner: runtime.Runner, mode: st
             command = ["omp", "plugin", "marketplace", "update", marketplace["name"]]
         else:
             command = ["omp", "plugin", "marketplace", "add", marketplace["source"]]
-        runner.run(command, f"Reconcile marketplace {marketplace['name']}")
+        action = ("Update" if mode == "update" else "Add") if runner.planning else "Reconcile"
+        runner.run(command, f"{action} marketplace {marketplace['name']}")
     for plugin in manifest["plugins"]:
         if mode == "update":
             command = ["omp", "plugin", "upgrade", "--scope", plugin.get("scope", "user"), plugin["id"]]
         else:
             command = ["omp", "plugin", "install", "--force", "--scope", plugin.get("scope", "user"), plugin["id"]]
-        runner.run(command, f"Reconcile plugin {plugin['id']}")
+        action = ("Upgrade" if mode == "update" else "Install") if runner.planning else "Reconcile"
+        runner.run(command, f"{action} plugin {plugin['id']}")
 
 
 def remove_marketplace(name: str, runner: runtime.Runner) -> None:
@@ -125,6 +127,9 @@ def reconcile_omp_extensions(manifest: dict[str, Any], runner: runtime.Runner) -
         return
     current = configured_omp_extensions(runner)
     if current is None:
+        if runner.planning:
+            runner.say(f"{terminal.badge('UNVERIFIED')} Cannot read OMP configuration yet; check {', '.join(desired)} after installation")
+            return
         if runner.dry_run:
             runner.say(f"{terminal.badge('RUN')} OMP extensions: configure {', '.join(desired)}")
             return
@@ -136,10 +141,13 @@ def reconcile_omp_extensions(manifest: dict[str, Any], runner: runtime.Runner) -
     if not additions:
         runner.say(f"{terminal.badge('OK')} OMP extensions: all managed extensions are configured")
         return
-    merged = [*current, *additions]
+    if runner.planning:
+        runner.plan_step(f"Register {', '.join(additions)}")
+        return
     if runner.dry_run:
         runner.say(f"{terminal.badge('RUN')} OMP extensions: add {', '.join(additions)}")
         return
+    merged = [*current, *additions]
     runner.run(
         ["omp", "config", "set", "extensions", json.dumps(merged, separators=(",", ":"))],
         "Configure OMP extensions",
@@ -238,6 +246,9 @@ def reconcile_skill_environment(
             payload += "".join(f"{name}={value}\n" for name, value in sorted(environment.items())).encode("ascii")
             payload += _SKILL_ENV_END + b"\n"
         if payload == current:
+            return True
+        if runner.planning:
+            runner.plan_step("Update OMP skill environment defaults" if environment else "Remove OMP skill environment defaults")
             return True
         if runner.dry_run:
             runner.say(f"{terminal.badge('RUN')} OMP skill environment: reconcile managed defaults at {target} (dry run)")

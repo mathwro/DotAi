@@ -96,8 +96,9 @@ def reconcile_packages(
     for package in manifest["packages"]:
         name = package["name"]
         if package_check is _DEFAULT_PACKAGE_CHECK:
-            installed, present, _ = probe_package(package, runner)
+            installed, present, version = probe_package(package, runner)
         else:
+            version = ""
             installed = package_check(package, runner)
             check_command = runtime.selected(package.get("check", []), runner.platform)
             present = installed or (
@@ -109,7 +110,10 @@ def reconcile_packages(
             and package.get("updateGroup", "core") == "dependency"
             and not include_dependencies
         ):
-            runner.say(f"{terminal.badge('OK')} {name}: dependency update skipped (use --include-dependencies)")
+            if runner.planning and not installed:
+                runner.say(f"{terminal.badge('DRIFT')} {name}: dependency update skipped; minimum {package['minimumVersion']} not verified (use --include-dependencies)")
+            else:
+                runner.say(f"{terminal.badge('OK')} {name}: dependency update skipped (use --include-dependencies)")
         elif mode == "install" and installed and not force:
             runner.say(f"{terminal.badge('OK')} {name}: already installed")
         else:
@@ -123,6 +127,12 @@ def reconcile_packages(
                 continue
             else:
                 label = f"Check/update {name}" if operation == "update" else f"Install {name}"
+                if runner.planning and not present:
+                    label += " (not detected)"
+                elif runner.planning and "minimumVersion" in package:
+                    match = PACKAGE_VERSION_PATTERN.search(version)
+                    current = match.group() if match else "unknown"
+                    label += f" (current {current}, minimum {package['minimumVersion']})"
                 runtime.run_steps(steps, runner, label)
         if package.get("configure"):
             runtime.run_steps(runtime.selected(package["configure"], runner.platform), runner, f"Configure {name}")

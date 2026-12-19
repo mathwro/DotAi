@@ -156,7 +156,11 @@ def reconcile_skills(
         previous = {name: runner.env.get(name) for name in declared}
         runner.env.update(declared)
         try:
-            runner.run(skill_command(skill), f"Reconcile skills from {skill['source']}")
+            label = f"Reconcile skills from {skill['source']}"
+            if runner.planning:
+                action = "Refresh" if refresh else "Install or refresh"
+                label = f"{action} {', '.join(skill.get('skills', ['*']))} from {skill['source']}"
+            runner.run(skill_command(skill), label)
         finally:
             for name, value in previous.items():
                 if value is None:

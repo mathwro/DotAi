@@ -121,6 +121,7 @@ def sync_mcp(
     servers = dict(existing.get("mcpServers", {}))
     discovered = discover_mcp_servers(target)
     changes = 0
+    planned: dict[str, str] | None = {} if runner.planning else None
     conflicts: list[str] = []
     used: set[tuple[Path, str, str]] = set()
     if unselected_servers:
@@ -139,6 +140,13 @@ def sync_mcp(
         )
         if match is not None:
             used.add(match)
+            if planned is not None:
+                path, section, alias = match
+                if path == target and section == "mcpServers" and alias in planned:
+                    planned[alias] += f" (also serves {name})"
+                else:
+                    provider = f" via {alias}" if alias != name else ""
+                    runner.say(f"{terminal.badge('OK')} {name}{provider} in {path}")
             continue
         available = [
             entry for entry in discovered
@@ -178,6 +186,8 @@ def sync_mcp(
             used.add((target, "mcpServers", name))
             discovered.append((name, required, target, "mcpServers", True))
             changes += 1
+            if planned is not None:
+                planned[name] = f"Add {name}"
             continue
 
         used.add((target, "mcpServers", alias))
@@ -193,6 +203,8 @@ def sync_mcp(
                 updated[key] = value
         if updated != current:
             servers[alias] = updated
+            if planned is not None:
+                planned[alias] = f"Update {name}" if name == alias else f"Update {alias} for {name}"
             for index, (found_alias, _, path, section, _) in enumerate(discovered):
                 if path == target and section == "mcpServers" and found_alias == alias:
                     discovered[index] = (alias, updated, target, "mcpServers", True)
@@ -205,6 +217,12 @@ def sync_mcp(
         runner.failures.append(detail)
         runner.say(f"{terminal.badge('DRIFT')} {detail}")
         return False
+    if planned is not None:
+        if not mcp["servers"]:
+            runner.say(f"{terminal.badge('OK')} No managed servers")
+        for action in planned.values():
+            runner.plan_step(f"{action} in {target}")
+        return bool(planned)
     if changes == 0:
         runner.say(f"{terminal.badge('OK')} MCP: all managed servers are available through discovered provider configs")
         return False

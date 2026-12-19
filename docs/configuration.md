@@ -2,7 +2,7 @@
 
 ## Local stack configuration
 
-`stack.example.json` is the version-controlled baseline for new users. Any command that needs the default manifest initializes a missing `stack.json` once from that example; `version`, `platform`, and help do not need a manifest. This initialization also occurs before a first-use dry run. Run `./dotai.py validate` first to initialize and check the manifest separately from previewing changes.
+`stack.example.json` is the version-controlled baseline for new users. Commands that need the default manifest initialize a missing `stack.json` once from that example, including on a first-use `--dry-run`. The exception is `plan`, which reads the example in memory. `version`, `platform`, and help do not need a manifest.
 
 The generated `stack.json` is ignored by Git. Pulling repository updates therefore cannot replace personal tools, skills, plugins, MCP servers, or credential references. Changes to `stack.example.json` affect new configurations automatically; existing users can opt into full baseline changes (`packages`, `skills`, `mcp.servers`, and `ompExtensions`) with `./dotai.py install --recommended`, `./dotai.py update --recommended`, or `./dotai.py sync --recommended`, or review skills alone with `./dotai.py sync --recommended-skills`.
 
@@ -15,6 +15,14 @@ To recreate the defaults, first back up your local `stack.json`, then remove it 
 For a separate manifest, use `./dotai.py --manifest path/to/new-stack.json init`. Normal commands never initialize or overwrite an explicitly selected custom path, and `init` also refuses to overwrite an existing file.
 
 `validate` checks required sections and supported package, skill, plugin, and MCP entry shapes before they can be applied, including valid HTTP(S) server URLs and port numbers. The same validation runs before initializing a manifest or saving changes from `add`, `remove`, recommended skill synchronization, skill migration, or routing configuration. Invalid additions or removals (for example, an MCP URL with an invalid port, a malformed `plugin@marketplace` ID, an empty tool check command, or a missing `remove` target) exit with code `2` without changing the existing manifest or creating backups; correct the input and retry. User-owned extra fields and credential references remain untouched, and unconfigured routing remains `null` when saved. See [`stack.schema.json`](../stack.schema.json) for the declarative format.
+
+## Planning changes
+
+Run `./dotai.py plan` to preview a normal `update`, including missing packages, core update checks, skipped dependencies, skill refreshes and integration changes. Use `plan install` for initial setup or `plan sync` to skip packages. Use `--only` and `--target` as for the operation being previewed. For special options such as `--include-dependencies` or `--recommended`, use the operation's own `--dry-run`.
+
+Each `[RUN]` is one proposed command, extension registration batch, skill environment change or MCP server edit. The count excludes optional recommendations and routing. A check or refresh may find nothing new. An unscoped plan shows routing health separately; routing is never applied by these commands. A blocked MCP configuration prevents all writes to that file.
+
+`plan` does not initialize a manifest, save state, perform a DotAi release check or run installation commands. It runs the manifest's package checks and reads relevant OMP settings, so use trusted manifests with read-only checks. An explicitly selected missing custom manifest is an error. Exit `0` means the preview completed, even with pending steps; `1` means reconciliation found a blocker, and `2` means invalid input. Use `status` to check current health.
 
 ## Configuration safety
 

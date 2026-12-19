@@ -301,6 +301,99 @@ class ScopedExecutionTests(unittest.TestCase):
         if log_path.exists():
             log_path.unlink()
 
+    def test_plan_previews_update_without_applying_or_adopting_recommendations(self) -> None:
+        self.manifest_data["packages"][1]["updateGroup"] = "dependency"
+        self.manifest_data["mcp"]["servers"]["mslearn"]["headers"] = {"Authorization": "LEARN_AUTH_FROM_ENV"}
+        example = json.loads(json.dumps(self.manifest_data))
+        example["mcp"]["servers"]["suggested"] = {"url": "https://example.test/mcp"}
+        self.write_manifests(self.manifest_data, example)
+        (self.home / "packages.json").write_text('{"Graphify":"1.0"}', encoding="utf-8")
+        self.mcp_target.write_text(json.dumps({"mcpServers": {
+            "local": self.manifest_data["mcp"]["servers"]["context7"],
+        }}), encoding="utf-8")
+        original = {path: path.read_bytes() for path in (self.mcp_target, self.manifest_path)}
+
+        code, out, err = self.run_cli(["plan"])
+        self.assertEqual(code, 0, msg=err)
+        for text in ("update", "Install RTK", "Graphify: dependency update skipped",
+                     "commit-and-document", "OMP skill environment", "rtk.ts", "review@team",
+                     "marketplace team", "context7", "local", "Add mslearn", "optional routing",
+                     "suggested", "not applied", "No changes applied"):
+            self.assertIn(text, out)
+        self.assertNotIn("Add suggested", out)
+        self.assertNotIn("LEARN_AUTH_FROM_ENV", out)
+        self.assertEqual([c["args"] for c in self.logged_commands() if c["tool"] == "pkg"],
+                         [["check", "RTK"], ["check", "Graphify"]])
+        for command in self.logged_commands():
+            self.assertIn(command["args"][0], ("check", "config"))
+            self.assertNotIn("set", command["args"])
+        for path, before in original.items():
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse(list(path.parent.glob("*.bak.*")))
+        self.assertFalse(self.env_target.exists())
+        self.assertFalse((self.root / "state").exists())
+
+    def test_plan_uses_example_in_memory_only_for_missing_default(self) -> None:
+        self.manifest_path.unlink()
+        code, out, err = self.run_cli(["plan", "install", "--target", "RTK"])
+        self.assertEqual(code, 0, msg=err)
+        self.assertIn("stack.example.json", out)
+        self.assertIn("Install RTK", out)
+        self.assertFalse(self.manifest_path.exists())
+        self.assertFalse((self.root / "state").exists())
+
+        self.manifest_path = self.project / "missing.json"
+        code, _, err = self.run_cli(["plan"])
+        self.assertEqual(code, 2)
+        self.assertIn("Manifest not found", err)
+        self.assertFalse(self.manifest_path.exists())
+
+    def test_plan_distinguishes_install_from_update_and_scopes_probes(self) -> None:
+        (self.home / "packages.json").write_text('{"RTK":"0.50.0"}', encoding="utf-8")
+        for mode, expected in (("install", "already installed"), ("update", "Check/update RTK")):
+            with self.subTest(mode=mode):
+                code, out, err = self.run_cli(["plan", mode, "--target", "RTK"])
+                self.assertEqual(code, 0, msg=err)
+                self.assertIn(expected, out)
+                self.assertNotIn("Graphify", out)
+                self.assertNotIn("MCP:", out)
+                self.assertEqual([c["args"] for c in self.logged_commands()], [["check", "RTK"]])
+                self.clear_logged_commands()
+
+    def test_plan_counts_one_edit_for_shared_mcp_and_none_when_already_satisfied(self) -> None:
+        server = {"url": "https://example.test/shared", "timeout": 30}
+        self.manifest_data["mcp"]["servers"] = {"first": server, "second": server}
+        self.write_manifests(self.manifest_data)
+        for timeout, expected in ((5, "1 planned step"), (30, "0 planned steps")):
+            with self.subTest(timeout=timeout):
+                original = json.dumps({"mcpServers": {"local": {**server, "timeout": timeout}}})
+                self.mcp_target.write_text(original, encoding="utf-8")
+                code, out, err = self.run_cli(["plan", "--only", "mcp"])
+                self.assertEqual(code, 0, msg=err)
+                self.assertIn(expected, out)
+                self.assertIn("first", out)
+                self.assertIn("second", out)
+                self.assertIn("local", out)
+                if timeout == 5:
+                    self.assertIn("Update local", out)
+                    self.assertNotIn("[OK]", out)
+                self.assertEqual(self.mcp_target.read_text(encoding="utf-8"), original)
+
+    def test_plan_sync_reports_blocked_mcp_without_writing_or_probing_packages(self) -> None:
+        original = json.dumps({"mcpServers": {"mslearn": self.manifest_data["mcp"]["servers"]["mslearn"]},
+                               "disabledServers": ["mslearn"]})
+        self.mcp_target.write_text(original, encoding="utf-8")
+        code, out, _ = self.run_cli(["plan", "sync", "--only", "mcp"])
+        self.assertEqual(code, 1)
+        self.assertIn("DRIFT", out)
+        self.assertIn("mslearn", out)
+        self.assertIn("No changes applied", out)
+        self.assertNotIn("Add context7", out)
+        self.assertEqual(self.logged_commands(), [])
+        self.assertEqual(self.mcp_target.read_text(encoding="utf-8"), original)
+        self.assertFalse((self.root / "state").exists())
+        self.assertEqual(self.run_cli(["plan", "sync", "--only", "packages"])[0], 2)
+
     # 1. Conflict guards and CLI validation
     def test_conflict_guard_rejects_only_and_target_with_recommendation_flags(self) -> None:
         cases = [

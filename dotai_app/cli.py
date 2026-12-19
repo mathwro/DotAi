@@ -31,6 +31,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Color output: auto for terminals, always, or never (default: auto)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    plan = sub.add_parser("plan", help="Preview the stack without writing files or applying changes")
+    plan.add_argument(
+        "operation", nargs="?", choices=("install", "update", "sync"), default="update",
+        help="Operation to preview (default: update)",
+    )
     install = sub.add_parser("install", help="Install missing components and synchronize configuration")
     install.add_argument("--force", action="store_true", help="Reinstall components already present")
     install.add_argument("--dry-run", action="store_true", help="Print actions without changing the machine")
@@ -43,20 +48,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--enforce",
         action="store_true",
         help="Propose exact baseline entries for locally differing recommended items",
-    )
-    install.add_argument(
-        "--only",
-        dest="only_sections",
-        action="append",
-        choices=list(integrations.COMMAND_SECTIONS["install"]),
-        help="Restrict execution to selected stack sections; repeatable",
-    )
-    install.add_argument(
-        "--target",
-        dest="targets",
-        action="append",
-        metavar="IDENTIFIER",
-        help="Restrict execution to matching declared components; repeatable",
     )
     update = sub.add_parser("update", help="Update core components, refresh declared skills, and synchronize configuration")
     update.add_argument("--dry-run", action="store_true")
@@ -74,20 +65,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--enforce",
         action="store_true",
         help="Propose exact baseline entries for locally differing recommended items",
-    )
-    update.add_argument(
-        "--only",
-        dest="only_sections",
-        action="append",
-        choices=list(integrations.COMMAND_SECTIONS["update"]),
-        help="Restrict execution to selected stack sections; repeatable",
-    )
-    update.add_argument(
-        "--target",
-        dest="targets",
-        action="append",
-        metavar="IDENTIFIER",
-        help="Restrict execution to matching declared components; repeatable",
     )
     sync = sub.add_parser("sync", help="Synchronize skills, plugins, and MCP configuration")
     sync.add_argument("--dry-run", action="store_true")
@@ -107,20 +84,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Enforce exact recommendations (and offer user-skill cleanup with --recommended-skills)",
     )
-    sync.add_argument(
-        "--only",
-        dest="only_sections",
-        action="append",
-        choices=list(integrations.COMMAND_SECTIONS["sync"]),
-        help="Restrict execution to selected stack sections; repeatable",
-    )
-    sync.add_argument(
-        "--target",
-        dest="targets",
-        action="append",
-        metavar="IDENTIFIER",
-        help="Restrict execution to matching declared components; repeatable",
-    )
+    for command, sections in (
+        (plan, "update"), (install, "install"), (update, "update"), (sync, "sync"),
+    ):
+        command.add_argument(
+            "--only", dest="only_sections", action="append", choices=integrations.COMMAND_SECTIONS[sections],
+            help="Restrict execution to selected stack sections; repeatable",
+        )
+        command.add_argument(
+            "--target", dest="targets", action="append", metavar="IDENTIFIER",
+            help="Restrict execution to matching declared components; repeatable",
+        )
     configure = sub.add_parser("configure", help="Configure explicit post-authentication integrations")
     configure_sub = configure.add_subparsers(dest="configure_target", required=True)
     configure_routing = configure_sub.add_parser("omp-routing", help="Configure OMP multi-provider model routing")
@@ -247,6 +221,10 @@ def main(argv: list[str] | None = None) -> int:
     only_sections = getattr(args, "only_sections", None)
     targets = getattr(args, "targets", None)
     is_scoped = bool(only_sections or targets)
+    planning = args.command == "plan"
+    mode = args.operation if planning else args.command
+    if planning and only_sections and not set(only_sections).issubset(integrations.COMMAND_SECTIONS[mode]):
+        parser.error(f"--only must select a section supported by {mode}")
     if is_scoped and (
         getattr(args, "recommended", False)
         or getattr(args, "recommended_skills", False)
@@ -283,11 +261,14 @@ def main(argv: list[str] | None = None) -> int:
         args.command == "configure" and args.configure_target == "omp-routing"
     )
     try:
-        if manifests.initialize_default_manifest(args.manifest):
+        source = args.manifest
+        if planning:
+            if not source.exists() and source.resolve() == manifests.DEFAULT_MANIFEST.resolve():
+                source = manifests.EXAMPLE_MANIFEST
+                terminal.say(f"Using {source.name} without creating {args.manifest}.")
+        elif manifests.initialize_default_manifest(args.manifest):
             app_state.record_initialized_baseline(args.manifest)
-        manifest = manifests.load_manifest(
-            args.manifest, allow_legacy_routing=allow_legacy_routing
-        )
+        manifest = manifests.load_manifest(source, allow_legacy_routing=allow_legacy_routing)
     except (OSError, runtime.DotAiError) as exc:
         terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
         return 2
@@ -300,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, runtime.DotAiError) as exc:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
-    runner = runtime.Runner(platform_name, getattr(args, "dry_run", False), args.verbose)
+    runner = runtime.Runner(platform_name, getattr(args, "dry_run", False), args.verbose, planning=planning)
     if args.command == "remove":
         try:
             return integrations.remove_integration(args, manifest, args.manifest, runner)
@@ -327,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     if is_scoped:
         try:
             scoped_manifest, active_sections = integrations.scope_manifest(
-                manifest, args.command, only_sections, targets
+                manifest, mode, only_sections, targets
             )
         except runtime.DotAiError as exc:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
@@ -348,7 +329,9 @@ def main(argv: list[str] | None = None) -> int:
     managed_skills = None
     managed_baseline = None
     refresh_sources: set[str] = set()
-    if args.command == "update" and (active_sections is None or "skills" in active_sections):
+    if planning:
+        runner.say(terminal.heading(f"Plan: {mode} on {runner.platform}"))
+    if mode == "update" and (active_sections is None or "skills" in active_sections):
         skill_manager.print_legacy_skill_notice(manifest)
     if getattr(args, "recommended", False):
         try:
@@ -366,8 +349,8 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, runtime.DotAiError) as exc:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
-    elif args.command == "sync":
-        if not args.recommended_skills:
+    elif mode == "sync":
+        if not getattr(args, "recommended_skills", False):
             if not is_scoped:
                 try:
                     skill_recommendations.print_recommended_skill_notice(manifest, args.manifest)
@@ -390,32 +373,22 @@ def main(argv: list[str] | None = None) -> int:
             except (OSError, runtime.DotAiError) as exc:
                 terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
                 return 2
-    elif args.command in {"install", "update"} and not is_scoped:
+    elif mode in {"install", "update"} and not is_scoped:
         try:
-            skill_recommendations.print_recommended_stack_notice(
-                manifest, args.manifest, args.command
-            )
+            skill_recommendations.print_recommended_stack_notice(manifest, args.manifest, mode)
         except (OSError, runtime.DotAiError) as exc:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
-    if args.command == "sync":
-        return reconciliation.reconcile(
-            manifest, args.manifest, runner, "sync", managed_skills=managed_skills,
-            update_skills=args.update_skills, refresh_sources=refresh_sources,
-            recommended_only=args.recommended_skills and args.enforce,
-            managed_baseline=managed_baseline,
-            active_sections=active_sections,
-            preserve_skill_env=preserve_skill_env,
-            unselected_mcp_servers=unselected_mcp_servers,
-        )
     return reconciliation.reconcile(
         manifest,
         args.manifest,
         runner,
-        args.command,
+        mode,
         getattr(args, "force", False),
         getattr(args, "include_dependencies", False),
         managed_skills=managed_skills,
+        update_skills=getattr(args, "update_skills", False),
+        recommended_only=getattr(args, "recommended_skills", False) and args.enforce,
         refresh_sources=refresh_sources,
         managed_baseline=managed_baseline,
         active_sections=active_sections,

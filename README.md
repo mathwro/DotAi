@@ -2,7 +2,7 @@
 
 DotAi is a declarative, cross-platform manager for a personal AI development stack. It applies the same tools, skills, plugins, and MCP servers across Windows, WSL, Ubuntu, Arch Linux, and macOS while preserving configuration that DotAi does not own.
 
-Repository defaults live in [`stack.example.json`](stack.example.json). On the first manifest-using command, DotAi copies that template to an ignored, user-owned `stack.json`; later runs install, update, synchronize, and extend the local manifest without overwriting it from the example.
+Repository defaults live in [`stack.example.json`](stack.example.json). On first use, DotAi copies that template to an ignored, user-owned `stack.json` and never overwrites it from the example. To preview setup before creating any files, run `./dotai.py plan install` (Windows: `python dotai.py plan install`).
 
 ## Installation
 
@@ -60,6 +60,9 @@ DotAi selects available models for interactive and worker roles and preserves un
 Use `./dotai.py` on Linux, WSL, and macOS, or `python dotai.py` in PowerShell. The interpreter alternatives described under [Installation](#installation) apply to every command.
 
 ```sh
+./dotai.py plan             # Preview a normal update without writing files
+./dotai.py plan install     # Preview installation, even before stack.json exists
+./dotai.py plan sync        # Preview integration changes only
 ./dotai.py install          # Install missing components and synchronize configuration
 ./dotai.py install --recommended  # Review and apply full baseline recommendations, then install
 ./dotai.py update           # Update core components, refresh declared skills, and synchronize configuration
@@ -97,7 +100,9 @@ Repeatable `--only` (`packages`, `extensions`, `skills`, `plugins`, `mcp`; plus 
 
 `init` creates only a missing manifest and refuses to overwrite an existing file. Dependency tools such as Node.js and `uv` install when missing but update only with `--include-dependencies`. OMP updates use its version-aware `omp update` command.
 
-Preview commands still initialize a missing default `stack.json` on first use. Run `./dotai.py validate` first if you want to separate manifest initialization from a dry-run preview.
+`plan` groups proposed steps by section and shows optional recommendations separately. It accepts `--only` and `--target`, for example `./dotai.py plan sync --only mcp`. Update checks are not promises that newer versions exist. See [planning changes](docs/configuration.md#planning-changes) for what counts as a step.
+
+Unlike `--dry-run`, `plan` reads the example in memory when the default `stack.json` is missing. Other manifest commands still initialize it on first use.
 
 Linux RTK installs and updates fetch the latest GitHub release archive and verify its architecture-specific SHA-256 digest from the release's `checksums.txt` before extracting or installing the binary, rather than executing an installer script from a moving branch. Existing installations with an older pinned RTK entry can preview and adopt this baseline recipe with `./dotai.py update --recommended --enforce --dry-run` and `./dotai.py update --recommended --enforce`; DotAi never overwrites `stack.json` without confirmation.
 
