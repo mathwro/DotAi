@@ -86,3 +86,6 @@ jobs:
             tail -n +2 RELEASE_NOTES.md > "$RUNNER_TEMP/notes.md"
             gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
           fi
+          # Never move stable before publication or force it backwards on a rerun.
+          gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease' | grep -qx false
+          git push origin "$GITHUB_SHA:refs/heads/stable"

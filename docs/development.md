@@ -28,6 +28,7 @@ The Python entry point, manifests, and schema stay at the repository root becaus
 | `runtime.py` | Repository/home/state paths, platform selection, shared errors, external command execution, and operation output |
 | `terminal.py` | Color policy, headings, status badges, credential redaction, and safe display formatting |
 | `releases.py` | Application version and best-effort release notices |
+| `self_update.py` | Verify publication and fast-forward an eligible checkout to the selected release |
 | `manifest.py` | Manifest validation, initialization, backups, and safe JSON writes |
 | `integrations.py` | Parse, persist, remove, and scope declared integrations (`add`, `remove`, `--only`, `--target`) |
 | `packages.py` | Package presence, minimum versions, and install/update decisions |
@@ -115,7 +116,7 @@ From **Actions → Prepare release → Run workflow**, select `main` and **patch
 
 The workflow increments `VERSION` in `dotai_app/releases.py` and drafts `RELEASE_NOTES.md` from first-parent history since the latest published tag. If Actions cannot create PRs, use the comparison link in the run summary. Edit the **file on the release branch**, not just the PR description: correct the suggested categories, remove internal changes and explain what existing users need to do. Approve CI runs if GitHub prompts you.
 
-Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit or squash. After the merged commit passes the test matrix and coverage job, **Tests** tags that exact commit and publishes the reviewed notes. Ordinary pushes do not publish. If publication fails, resolve the reported problem and rerun the failed job; it can reuse a matching tag but never moves one.
+Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit or squash. After the merged commit passes the test matrix and coverage job, **Tests** tags that exact commit, publishes the reviewed notes and fast-forwards `stable` to it. Do not merge development work into `stable`: it is the installation channel, not a second development branch. Ordinary pushes do not publish. If publication fails, resolve the reported problem and rerun the failed job; it can reuse a matching tag but never moves one.
 
 ### Upstream drift check
 
