@@ -35,7 +35,7 @@ class ReleaseCheckoutTests(unittest.TestCase):
         self.stack = self.repo / 'stack.json'
         self.stack.write_text('personal', encoding='utf-8')
         for patch in (mock.patch.object(runtime, 'ROOT', self.repo),
-                      mock.patch.object(self_update, 'OFFICIAL_ORIGINS', {str(self.origin).replace('\\', '/')}),
+                      mock.patch.object(self_update, 'OFFICIAL_ORIGINS', {self.git(self.repo, 'remote', 'get-url', 'origin')}),
                       contextlib.redirect_stdout(io.StringIO())):
             patch.__enter__()
             self.addCleanup(patch.__exit__, None, None, None)
