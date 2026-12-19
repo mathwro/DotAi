@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import hashlib
 import io
 import json
 import os
@@ -24,6 +25,84 @@ from dotai_app import packages, runtime, terminal
 def example_package(name: str) -> dict:
     manifest = json.loads((ROOT / "stack.example.json").read_text(encoding="utf-8"))
     return next(package for package in manifest["packages"] if package["name"] == name)
+
+
+@unittest.skipUnless(os.name == "posix", "Linux installers require /bin/sh")
+class InstallerDownloadTests(unittest.TestCase):
+    omp = "https://omp.sh/install"
+    reference = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh"
+    latest = "https://api.github.com/repos/astral-sh/uv/releases/latest"
+    uv = "https://github.com/astral-sh/uv/releases/download/1.2.3/uv-installer.sh"
+    script = 'printf ran >> "$HOME/executed"\nexit "${INSTALLER_STATUS:-0}"\n'
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.marker = self.root / "executed"
+        self.env = {"HOME": temp.name, "PATH": temp.name}
+        (self.root / "sh").symlink_to("/bin/sh")
+        curl = self.root / "curl"
+        curl.write_text(f"""#!{sys.executable}
+import json, os, sys
+url = sys.argv[-1]
+sys.stdout.write(json.loads(os.environ["RESPONSES"])[url])
+if url == os.environ.get("FAILED_URL"):
+    sys.exit(22)
+""", encoding="utf-8")
+        curl.chmod(0o755)
+        self.asset = {
+            "name": "uv-installer.sh",
+            "digest": "sha256:" + hashlib.sha256(self.script.encode()).hexdigest(),
+            "browser_download_url": self.uv,
+        }
+        self.release = {"tag_name": "1.2.3", "prerelease": False, "draft": False, "assets": [
+            {"name": "uv-installer.ps1", "digest": None}, self.asset,
+        ]}
+        self.responses = {self.omp: self.script, self.reference: self.script, self.uv: self.script,
+                          "https://astral.sh/uv/install.sh": self.script}
+
+    def install(self, name: str, platform: str = "ubuntu") -> subprocess.CompletedProcess[str]:
+        self.marker.unlink(missing_ok=True)
+        runner = runtime.Runner(platform)
+        command, = runtime.selected(example_package(name)["install"], platform)
+        self.responses[self.latest] = json.dumps(self.release)
+        return subprocess.run(runner.argv(command), env={**self.env, "RESPONSES": json.dumps(self.responses)},
+                              capture_output=True, text=True, timeout=15)
+
+    def test_verified_installers_run_once_and_propagate_failure(self) -> None:
+        for name in ("Oh My Pi", "uv"):
+            for platform, status in (("ubuntu", 0), ("arch", 0), ("wsl", 27)):
+                with self.subTest(name=name, platform=platform):
+                    self.env["INSTALLER_STATUS"] = str(status)
+                    result = self.install(name, platform)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(self.marker.read_text(), "ran")
+
+    def test_failed_transfer_never_runs_even_if_bytes_match(self) -> None:
+        for name, url in (("Oh My Pi", self.omp), ("Oh My Pi", self.reference), ("uv", self.latest), ("uv", self.uv)):
+            with self.subTest(url=url):
+                self.env["FAILED_URL"] = url
+                result = self.install(name)
+                self.assertFalse(self.marker.exists())
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_omp_requires_nonempty_byte_identical_scripts(self) -> None:
+        for script, reference in ((self.script, self.script.rstrip()), ("", "")):
+            with self.subTest(script=script):
+                self.responses.update({self.omp: script, self.reference: reference})
+                result = self.install("Oh My Pi")
+                self.assertFalse(self.marker.exists())
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_uv_requires_matching_sha256_for_exact_installer(self) -> None:
+        for overrides in ({"name": "other.sh"}, {"digest": None}, {"digest": "sha256:" + "0" * 64},
+                          {"digest": self.asset["digest"].removeprefix("sha256:")}):
+            with self.subTest(overrides=overrides):
+                self.release["assets"] = [{**self.asset, **overrides}]
+                result = self.install("uv")
+                self.assertFalse(self.marker.exists())
+                self.assertNotEqual(result.returncode, 0)
 
 
 class RtkShellFixture:
@@ -61,8 +140,11 @@ class RtkShellFixture:
 from pathlib import Path
 root = Path(os.environ['FIXTURE_ROOT'])
 args = sys.argv[1:]
+if args[:3] == ['-q', '--proto', '=https']:
+    args = args[3:]
 latest_tag = os.environ.get('FIXTURE_LATEST_TAG', 'v1.2.0')
 if args == ['-fsSI', '-o', '/dev/null', '-w', '%{url_effective}', '-L', 'https://github.com/rtk-ai/rtk/releases/latest']:
+    (root / 'resolved').touch(exist_ok=False)
     if os.environ.get('FIXTURE_REDIRECT_FAIL') == '1':
         sys.exit(22)
     sys.stdout.write(f'https://github.com/rtk-ai/rtk/releases/tag/{latest_tag}')
@@ -70,18 +152,15 @@ if args == ['-fsSI', '-o', '/dev/null', '-w', '%{url_effective}', '-L', 'https:/
 assert len(args) == 4 and args[0] == '-fsSL' and args[2] == '-o', args
 url = args[1]
 targets = ('x86_64-unknown-linux-musl', 'aarch64-unknown-linux-gnu')
-if url.endswith('/checksums.txt'):
-    assert url in (
-        'https://github.com/rtk-ai/rtk/releases/latest/download/checksums.txt',
-        f'https://github.com/rtk-ai/rtk/releases/download/{latest_tag}/checksums.txt',
-    ), url
+assert (root / 'resolved').exists()
+release = f'https://github.com/rtk-ai/rtk/releases/download/{latest_tag}'
+if url == release + '/checksums.txt':
     (root / 'downloaded-checksums').write_text(url)
     if os.environ.get('FIXTURE_CHECKSUMS_FAIL') == '1':
         sys.exit(22)
     shutil.copyfile(root / 'checksums.txt', args[3])
     sys.exit(0)
-assert url.startswith('https://github.com/rtk-ai/rtk/releases/'), url
-target = next(target for target in targets if url.endswith('/rtk-' + target + '.tar.gz'))
+target = next(target for target in targets if url == release + '/rtk-' + target + '.tar.gz')
 (root / 'downloaded-target').write_text(target)
 if os.environ.get('FIXTURE_DOWNLOAD_FAIL') == '1':
     Path(args[3]).write_bytes(b'partial download')
@@ -112,7 +191,6 @@ os.execv({real_tar!r}, [{real_tar!r}, *sys.argv[1:]])
                 member.size = len(payload)
                 member.mode = 0o755
                 archive.addfile(member, io.BytesIO(payload))
-            import hashlib
             digest = hashlib.sha256(tar_path.read_bytes()).hexdigest()
             checksum_lines.append(f"{digest}  rtk-{target}.tar.gz\n")
             checksum_lines.append(f"{'0' * 64}  rtk-oss-{target}.tar.gz\n")
@@ -170,6 +248,16 @@ class InstallerShellTests(unittest.TestCase):
                     fixture = RtkShellFixture(Path(directory))
                     fixture.env[fail_var] = "1"
                     self.assert_fail_closed(fixture, operation, fixture.existing())
+
+    def test_unresolved_release_never_downloads_or_replaces_binary(self) -> None:
+        for operation in ("install", "update"):
+            for setting in ({"FIXTURE_REDIRECT_FAIL": "1"}, {"FIXTURE_LATEST_TAG": "latest"},
+                            {"FIXTURE_LATEST_TAG": "v1.2.0-rc1"}):
+                with self.subTest(operation=operation, setting=setting), tempfile.TemporaryDirectory() as directory:
+                    fixture = RtkShellFixture(Path(directory))
+                    fixture.env.update(setting)
+                    self.assert_fail_closed(fixture, operation, fixture.existing())
+                    self.assertFalse((fixture.root / "downloaded-checksums").exists())
 
     def test_unsupported_architecture_never_downloads_or_replaces_binary(self) -> None:
         for operation in ("install", "update"):
