@@ -19,21 +19,40 @@ from . import state as app_state
 from . import terminal
 
 
+class _RootParser(argparse.ArgumentParser):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.groups: dict[str, list[tuple[str, str]]] = {}
+
+    def format_help(self) -> str:
+        lines = [
+            "DotAi manages your AI development tools, skills and integrations.",
+            "", terminal.heading("Quick start:"),
+        ]
+        for index, (name, hint) in enumerate((
+            ("plan", "Preview setup without writing files."),
+            ("apply", "Install and configure your stack."),
+            ("status", "Check that everything is ready."),
+        ), 1):
+            example = terminal.styled(f"{self.prog} {name:<8}", "cyan")
+            lines.append(f"  {index}. {example}  {hint}")
+        for title, commands in self.groups.items():
+            lines.extend(("", terminal.heading(f"{title}:")))
+            for name, description in commands:
+                lines.append(f"  {terminal.styled(name.ljust(16), 'cyan')}  {description}")
+        self.description = "\n".join(lines)
+        return super().format_help()
+
+
 def build_parser() -> argparse.ArgumentParser:
     invocation = "python dotai.py" if os.name == "nt" else "./dotai.py"
-    parser = argparse.ArgumentParser(
-        prog=invocation,
+    parser = _RootParser(
+        prog=invocation, add_help=False,
         usage="%(prog)s [options] COMMAND [arguments]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description=(
-            "DotAi manages your AI development tools, skills and integrations.\n\n"
-            "Quick start:\n"
-            f"  1. {invocation} plan      Preview setup without writing files.\n"
-            f"  2. {invocation} apply     Install and configure your stack.\n"
-            f"  3. {invocation} status    Check that everything is ready."
-        ),
         epilog=f"For options and examples, try {invocation} apply --help.",
     )
+    parser.add_argument("-h", "--help", action="store_true", help="Show this help and exit")
     parser.add_argument("--manifest", type=Path, default=manifests.DEFAULT_MANIFEST, help="Stack manifest (default: stack.json)")
     parser.add_argument("--platform", choices=["windows", "wsl", "ubuntu", "arch", "macos", "linux", "unix"], help=argparse.SUPPRESS)
     parser.add_argument("--verbose", action="store_true", help="Show sanitized commands and bounded diagnostic output")
@@ -43,25 +62,33 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Color output: auto for terminals, always, or never (default: auto)",
     )
-    sub = parser.add_subparsers(dest="command", title="Commands", metavar="COMMAND", prog=invocation)
-    plan = sub.add_parser("plan", help="Preview the stack without writing files or applying changes")
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND", prog=invocation,
+                               parser_class=argparse.ArgumentParser, help=argparse.SUPPRESS)
+
+    def register(group: str, name: str, summary: str, **kwargs) -> argparse.ArgumentParser:
+        parser.groups.setdefault(group, []).append((name, summary))
+        kwargs.setdefault("description", summary)
+        return sub.add_parser(name, **kwargs)
+
+    plan = register("Manage your stack", "plan", "Preview setup or updates without applying changes")
     plan.add_argument(
         "operation", nargs="?", choices=("apply", "update"), default="apply",
         help="Operation to preview (default: apply)",
     )
-    apply = sub.add_parser(
-        "apply", help="Install missing tools and synchronize your stack",
+    apply = register(
+        "Manage your stack", "apply", "Install missing tools and synchronize your stack",
         description="Apply stack.json, creating it from the curated example on first use.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"Examples:\n  {invocation} apply --only skills\n  {invocation} apply --target RTK",
     )
-    status = sub.add_parser("status", help="Check installed tools and configured integrations")
-    sub.add_parser("doctor", help="Diagnose setup problems and missing prerequisites")
+    status = register("Check your setup", "status", "Check installed tools and configured integrations")
+    register("Check your setup", "doctor", "Diagnose problems and missing prerequisites")
+    register("Check your setup", "validate", "Check your stack manifest for errors")
     apply.add_argument("--force", action="store_true", help="Reinstall present tools and refresh skills")
     apply.add_argument("--update-skills", action="store_true", help="Refresh already installed skills")
-    update = sub.add_parser("update", help="Update core tools and refresh skills and integrations")
+    update = register("Manage your stack", "update", "Update core tools and refresh skills and integrations")
     update.add_argument("--include-dependencies", action="store_true", help="Also update installed dependencies")
-    recommendations = sub.add_parser("recommendations", help="Preview or adopt changes to the curated stack")
+    recommendations = register("Customize your stack", "recommendations", "Review or adopt changes to the curated stack")
     recommendations.add_argument("action", nargs="?", choices=("apply",), help="Review and adopt selected changes")
     recommendations.add_argument("--only", choices=("skills",), help="Review skill recommendations only")
     recommendations.add_argument("--enforce", action="store_true", help="Include local differences; with --only skills, offer cleanup separately")
@@ -76,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
             "--target", dest="targets", action="append", metavar="IDENTIFIER",
             help="Restrict execution to matching declared components; repeatable",
         )
-    configure = sub.add_parser("configure", help="Configure explicit post-authentication integrations")
+    configure = register("Customize your stack", "configure", "Set up optional OMP routing after sign-in")
     configure_sub = configure.add_subparsers(dest="configure_target", required=True)
     configure_routing = configure_sub.add_parser("omp-routing", help="Configure OMP multi-provider model routing")
     configure_routing.add_argument("--dry-run", action="store_true")
@@ -85,11 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["anthropic", "openai-codex"],
         help="Interactive primary when both Anthropic and Codex are authenticated",
     )
-    sub.add_parser("version", help="Print the current DotAi version")
-    sub.add_parser("init", help="Generate a new manifest from stack.example.json")
-    fix = sub.add_parser("fix", help="Review and migrate legacy Pi-targeted skills to OMP")
+    register("About", "version", "Show the DotAi version and check for updates")
+    register("About", "platform", "Show the detected platform")
+    register("Customize your stack", "init", "Create a manifest from the curated example")
+    fix = register("Check your setup", "fix", "Review and migrate legacy Pi skills to OMP")
     fix.add_argument("--dry-run", action="store_true", help="Show the migration without changing files or machine state")
-    add = sub.add_parser("add", help="Add a tool, skill, marketplace, plugin, or MCP server to the manifest")
+    add = register("Customize your stack", "add", "Add a tool, skill, marketplace, plugin or MCP server")
     add_sub = add.add_subparsers(dest="kind", required=True)
 
     add_tool = add_sub.add_parser("tool", help="Add or replace a command-line tool")
@@ -148,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_mcp.add_argument("--cwd", help="Working directory for stdio servers")
     add_mcp.add_argument("--timeout", type=int, metavar="SECONDS", help="Server timeout in non-negative seconds")
 
-    remove = sub.add_parser("remove", help="Remove a tool, skill, marketplace, plugin, or MCP server from the manifest")
+    remove = register("Customize your stack", "remove", "Remove an entry and optionally uninstall it")
     remove_sub = remove.add_subparsers(dest="kind", required=True)
 
     remove_tool = remove_sub.add_parser("tool", help="Remove a command-line tool from the manifest")
@@ -189,15 +217,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="IDENTIFIER",
         help="Restrict status output to matching declared components; repeatable",
     )
-    sub.add_parser("validate", help="Validate the manifest")
-    sub.add_parser("platform", help="Print the detected platform")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command is None:
+    terminal.configure_color(args.color)
+    if args.help or args.command is None:
         parser.print_help()
         return 0
     only_sections = getattr(args, "only_sections", None)
@@ -206,7 +233,6 @@ def main(argv: list[str] | None = None) -> int:
     planning = args.command == "plan"
     mode = args.operation if planning else args.command
     preview = planning or (args.command == "recommendations" and not args.action)
-    terminal.configure_color(args.color)
     if args.platform:
         os.environ["DOTAI_PLATFORM"] = args.platform
     if args.command == "version":

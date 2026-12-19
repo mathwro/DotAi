@@ -313,6 +313,19 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertEqual(self.run_cli(["unknown"])[0], 2)
         self.assertEqual(self.run_cli(["add"])[0], 2)
 
+    def test_help_color_respects_explicit_mode_and_preserves_groups(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(["--color", "always", "--help"]), 0)
+        colored = output.getvalue()
+        _, plain, _ = self.run_cli(["--help"])
+        self.assertIn("\033[", colored)
+        self.assertNotIn("\033[", plain)
+        self.assertEqual(terminal._ESCAPE.sub("", colored), plain)
+        checks = plain.split("Check your setup:")[1].split("\n\n")[0]
+        self.assertIn("doctor", checks)
+        self.assertIn("status", checks)
+        self.assertNotIn("recommendations", checks)
+
     def test_plan_previews_update_without_applying_or_adopting_recommendations(self) -> None:
         self.manifest_data["packages"][1]["updateGroup"] = "dependency"
         self.manifest_data["mcp"]["servers"]["mslearn"]["headers"] = {"Authorization": "LEARN_AUTH_FROM_ENV"}
