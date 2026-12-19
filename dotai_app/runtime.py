@@ -86,9 +86,11 @@ def selected(value: Any, platform_name: str) -> Any:
 
 
 class Runner:
-    def __init__(self, platform_name: str, dry_run: bool = False, verbose: bool = False):
+    def __init__(self, platform_name: str, dry_run: bool = False, verbose: bool = False, *, planning: bool = False):
         self.platform = platform_name
-        self.dry_run = dry_run
+        self.planning = planning
+        self.planned_steps = 0
+        self.dry_run = dry_run or planning
         self.verbose = verbose
         self.failures: list[str] = []
         self.env = os.environ.copy()
@@ -131,6 +133,14 @@ class Runner:
     def say(self, text: str) -> None:
         terminal.say(text, secrets=self.secrets | set(terminal.credential_values(self.env)))
 
+    def plan_section(self, title: str) -> None:
+        if self.planning:
+            self.say(terminal.heading(f"\n{title}:"))
+
+    def plan_step(self, label: str) -> None:
+        self.planned_steps += 1
+        self.say(f"{terminal.badge('RUN')} {label}")
+
     def display_command(self, command: str | list[str]) -> str:
         values = terminal.credential_values(self.env) + terminal.credential_values(command)
         if isinstance(command, str):
@@ -165,6 +175,9 @@ class Runner:
             raise ValueError("Interactive commands cannot capture protocol output")
         self.secrets.update(terminal.credential_values(self.env))
         self.secrets.update(terminal.credential_values(command))
+        if self.planning:
+            self.plan_step(label)
+            return None
         self.say(f"{terminal.badge('RUN')} {label}" + (" (dry run)" if self.dry_run else ""))
         if self.verbose:
             self.say(f"  command: {self.display_command(command)}")
@@ -253,7 +266,7 @@ class Runner:
 
 def run_steps(steps: Any, runner: Runner, label: str) -> None:
     for index, step in enumerate(steps or [], start=1):
-        step_label = f"{label} ({index}/{len(steps)})"
+        step_label = label if runner.planning and len(steps) == 1 else f"{label} ({index}/{len(steps)})"
         if isinstance(step, (str, list)):
             runner.run(step, step_label)
         else:

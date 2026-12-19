@@ -23,7 +23,6 @@ from dotai_app import (
     omp as omp_config,
     packages as package_manager,
     recommendations as skill_recommendations,
-    reconcile as reconciliation,
     releases,
     routing as model_routing,
     runtime,
@@ -1635,9 +1634,9 @@ class DotAiTests(unittest.TestCase):
             commands = {
                 "validate": ["validate"],
                 "status": ["status"],
-                "install": ["install", "--dry-run"],
+                "apply": ["apply", "--dry-run"],
                 "update": ["update", "--dry-run"],
-                "sync": ["sync", "--dry-run"],
+                "plan": ["plan"],
             }
             for name, command in commands.items():
                 error = io.StringIO()
@@ -1652,7 +1651,7 @@ class DotAiTests(unittest.TestCase):
 
             manifest["ompRouting"] = None
             path.write_text(json.dumps(manifest), encoding="utf-8")
-            for command in ("install", "update", "sync"):
+            for command in ("apply", "update"):
                 with self.subTest(isolated_command=command):
                     with (
                         mock.patch.object(releases, "print_release_notice"),
@@ -2002,7 +2001,7 @@ class DotAiTests(unittest.TestCase):
             "updatedAt": "2026-01-01T00:00:00Z",
         }
 
-    def test_sync_uses_xdg_skill_lock_for_healthy_installation(self) -> None:
+    def test_apply_uses_xdg_skill_lock_for_healthy_installation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             target = home / ".agents" / "skills" / "alpha" / "SKILL.md"
@@ -2027,7 +2026,7 @@ class DotAiTests(unittest.TestCase):
                 skill_manager.reconcile_skills(manifest, runtime.Runner("linux", dry_run=True))
             self.assertIn("already installed", output.getvalue())
 
-    def test_sync_recognizes_equivalent_github_repository_sources(self) -> None:
+    def test_apply_recognizes_equivalent_github_repository_sources(self) -> None:
         sources = (
             "https://github.com/owner/skills",
             "https://github.com/owner/skills.git",
@@ -2057,7 +2056,7 @@ class DotAiTests(unittest.TestCase):
                         skill_manager.reconcile_skills(manifest, runtime.Runner("linux", dry_run=True))
                     self.assertIn("already installed", output.getvalue())
 
-    def test_sync_does_not_attribute_another_agents_copy_from_global_lock(self) -> None:
+    def test_apply_does_not_attribute_another_agents_copy_from_global_lock(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             universal = home / ".agents" / "skills" / "alpha" / "SKILL.md"
@@ -2084,7 +2083,7 @@ class DotAiTests(unittest.TestCase):
             self.assertEqual(codex.read_text(encoding="utf-8"), "# New alpha\n")
             self.assertEqual(universal.read_text(encoding="utf-8"), "# Old alpha\n")
 
-    def test_sync_does_not_merge_distinct_hosts_refs_or_subpaths(self) -> None:
+    def test_apply_does_not_merge_distinct_hosts_refs_or_subpaths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             target = home / ".agents" / "skills" / "alpha" / "SKILL.md"
@@ -2118,7 +2117,7 @@ class DotAiTests(unittest.TestCase):
                         skill_manager.reconcile_skills(manifest, runtime.Runner("linux", dry_run=True))
                     self.assertIn("Reconcile skills from", output.getvalue())
 
-    def test_sync_checks_supporting_files_before_skipping_owned_skill(self) -> None:
+    def test_apply_checks_supporting_files_before_skipping_owned_skill(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             folder = home / ".agents" / "skills" / "alpha"
@@ -2145,7 +2144,7 @@ class DotAiTests(unittest.TestCase):
                         skill_manager.reconcile_skills(manifest, runtime.Runner("linux", dry_run=True))
                     self.assertEqual("Reconcile skills from" in output.getvalue(), refresh)
 
-    def test_sync_refreshes_when_recorded_content_hash_cannot_prove_ownership(self) -> None:
+    def test_apply_refreshes_when_recorded_content_hash_cannot_prove_ownership(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             target = home / ".agents" / "skills" / "alpha" / "SKILL.md"
@@ -2167,7 +2166,7 @@ class DotAiTests(unittest.TestCase):
                         skill_manager.reconcile_skills(manifest, runtime.Runner("linux", dry_run=True))
                     self.assertIn("Reconcile skills from owner/skills", output.getvalue())
 
-    def test_sync_leaves_healthy_skills_untouched_by_default(self) -> None:
+    def test_apply_leaves_healthy_skills_untouched_by_default(self) -> None:
         manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
         manifest["skills"] = [{
             "source": "owner/skills",
@@ -2197,7 +2196,7 @@ class DotAiTests(unittest.TestCase):
                 skill_manager.reconcile_skills(manifest, runtime.Runner("linux"))
             self.assertNotIn("Reconcile skills from", plan.getvalue())
 
-    def test_sync_refreshes_existing_skill_owned_by_another_source(self) -> None:
+    def test_apply_refreshes_existing_skill_owned_by_another_source(self) -> None:
         manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
         manifest["skills"] = [{
             "source": "owner/new", "agent": "universal", "skills": ["alpha"], "checkSkills": ["alpha"],
@@ -2218,7 +2217,7 @@ class DotAiTests(unittest.TestCase):
                 skill_manager.reconcile_skills(manifest, runtime.Runner("ubuntu", dry_run=True))
             self.assertIn("Reconcile skills from owner/new", plan.getvalue())
 
-    def test_install_force_refreshes_an_existing_skill_source(self) -> None:
+    def test_apply_force_refreshes_an_existing_skill_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             target = home / ".agents" / "skills" / "alpha" / "SKILL.md"
@@ -2235,14 +2234,17 @@ class DotAiTests(unittest.TestCase):
             manifest["skills"] = [{
                 "source": "owner/skills", "agent": "universal", "skills": ["alpha"], "checkSkills": ["alpha"],
             }]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             plan = io.StringIO()
-            with mock.patch.dict(os.environ, {"DOTAI_HOME": str(home), "XDG_STATE_HOME": "", "GH_HOST": "github.com"}), contextlib.redirect_stdout(plan):
-                self.assertEqual(reconciliation.reconcile(
-                    manifest, manifest_path, runtime.Runner("ubuntu", dry_run=True), "install", force=True,
-                ), 0)
+            with (
+                mock.patch.dict(os.environ, {"DOTAI_HOME": str(home), "XDG_STATE_HOME": "", "GH_HOST": "github.com"}),
+                mock.patch.object(releases, "print_release_notice"),
+                contextlib.redirect_stdout(plan),
+            ):
+                self.assertEqual(cli.main(["--manifest", str(manifest_path), "apply", "--force", "--dry-run"]), 0)
             self.assertIn("Reconcile skills from owner/skills", plan.getvalue())
 
-    def test_sync_installs_skills_when_any_required_skill_is_missing(self) -> None:
+    def test_apply_installs_skills_when_any_required_skill_is_missing(self) -> None:
         manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
         manifest["skills"] = [{
             "source": "owner/skills",
@@ -2260,7 +2262,7 @@ class DotAiTests(unittest.TestCase):
                 skill_manager.reconcile_skills(manifest, runtime.Runner("linux", dry_run=True))
             self.assertIn("Reconcile skills from owner/skills", plan.getvalue())
 
-    def test_sync_update_skills_explicitly_refreshes_healthy_installations(self) -> None:
+    def test_apply_update_skills_explicitly_refreshes_healthy_installations(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             target = home / ".agents" / "skills" / "alpha" / "SKILL.md"
@@ -2287,12 +2289,9 @@ class DotAiTests(unittest.TestCase):
                 mock.patch.object(releases, "print_release_notice"),
                 contextlib.redirect_stdout(plan),
             ):
-                with contextlib.redirect_stderr(io.StringIO()):
-                    try:
-                        result = cli.main(["--manifest", str(path), "sync", "--update-skills", "--dry-run"])
-                    except SystemExit as exc:
-                        result = exc.code
-                self.assertEqual(result, 0)
+                self.assertEqual(cli.main([
+                    "--manifest", str(path), "apply", "--only", "skills", "--update-skills", "--dry-run",
+                ]), 0)
             self.assertIn("Reconcile skills from owner/skills", plan.getvalue())
 
 
@@ -2713,7 +2712,7 @@ class DotAiTests(unittest.TestCase):
             self.assertEqual(updated["skills"][0]["agent"], "universal")
             self.assertEqual(updated["skills"][1], manifest["skills"][1])
 
-    def test_sync_reports_invalid_mcp_config_and_exits_unsuccessfully(self) -> None:
+    def test_apply_reports_invalid_mcp_config_and_exits_unsuccessfully(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             target = root / "mcp.json"
@@ -2727,14 +2726,14 @@ class DotAiTests(unittest.TestCase):
                 contextlib.redirect_stdout(output),
                 contextlib.redirect_stderr(output),
             ):
-                result = cli.main(["--manifest", str(path), "sync"])
+                result = cli.main(["--manifest", str(path), "apply", "--only", "mcp"])
             self.assertEqual(result, 1)
             self.assertIn("MCP", output.getvalue())
             self.assertIn("invalid json", output.getvalue().lower())
             self.assertIn(str(target), output.getvalue())
             self.assertEqual(target.read_text(encoding="utf-8"), "{not valid JSON")
 
-    def test_sync_does_not_rewrite_existing_skill_agent_selection(self) -> None:
+    def test_apply_does_not_rewrite_existing_skill_agent_selection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "stack.json"
             manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
@@ -2748,22 +2747,26 @@ class DotAiTests(unittest.TestCase):
             ]
             path.write_text(json.dumps(manifest), encoding="utf-8")
             output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                self.assertEqual(
-                    cli.main(["--manifest", str(path), "sync", "--dry-run"]),
-                    0,
-                )
+            with (
+                mock.patch.dict(os.environ, {"DOTAI_HOME": directory}),
+                mock.patch.object(releases, "print_release_notice"),
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(cli.main(["--manifest", str(path), "apply", "--only", "skills", "--dry-run"]), 0)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), manifest)
 
-    def test_sync_notifies_about_new_recommendations_without_adopting_them(self) -> None:
+    def test_only_unscoped_plans_notify_about_pending_baseline_changes(self) -> None:
         added = {
             "source": "owner/added",
             "agent": "universal",
             "skills": ["new-skill"],
             "checkSkills": ["new-skill"],
         }
-        for dry_run in (True, False):
-            with self.subTest(dry_run=dry_run), tempfile.TemporaryDirectory() as directory:
+        for args in (
+            ("plan",), ("plan", "apply"), ("plan", "update"), ("plan", "--only", "skills"),
+            ("apply", "--dry-run"), ("apply",), ("update",),
+        ):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 path = root / "stack.json"
                 example_path = root / "stack.example.json"
@@ -2771,7 +2774,8 @@ class DotAiTests(unittest.TestCase):
                 manifest["mcp"]["servers"] = {}
                 original = json.dumps(manifest)
                 path.write_text(original, encoding="utf-8")
-                example_path.write_text(json.dumps({**manifest, "skills": [added]}), encoding="utf-8")
+                example = {**manifest, "skills": [added], "ompExtensions": ["~/suggested.ts"]}
+                example_path.write_text(json.dumps(example), encoding="utf-8")
                 output = io.StringIO()
                 with (
                     mock.patch.dict(os.environ, {
@@ -2780,25 +2784,30 @@ class DotAiTests(unittest.TestCase):
                     }),
                     mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
                     mock.patch.object(releases, "latest_release_version", return_value=None),
-                    mock.patch("builtins.input", side_effect=AssertionError("ordinary sync must not prompt")),
+                    mock.patch("builtins.input", side_effect=AssertionError("reconciliation must not prompt")),
                     contextlib.redirect_stdout(output),
                 ):
-                    result = cli.main([
-                        "--manifest", str(path), "sync", *(["--dry-run"] if dry_run else []),
-                    ])
+                    result = cli.main(["--manifest", str(path), *args])
                 self.assertEqual(result, 0)
-                self.assertIn("owner/added", output.getvalue())
-                self.assertIn("new-skill", output.getvalue())
-                self.assertIn("--recommended-skills", output.getvalue())
+                if args[0] == "plan" and "--only" not in args:
+                    self.assertIn("owner/added", output.getvalue())
+                    self.assertIn("new-skill", output.getvalue())
+                    self.assertIn("suggested.ts", output.getvalue())
+                    self.assertIn("dotai recommendations", output.getvalue())
+                else:
+                    self.assertNotIn("owner/added", output.getvalue())
+                    self.assertNotIn("suggested.ts", output.getvalue())
                 self.assertEqual(path.read_text(encoding="utf-8"), original)
                 self.assertFalse((root / ".agents" / "skills").exists())
-                if dry_run:
+                if args[0] == "plan" or "--dry-run" in args:
                     self.assertFalse((root / "state").exists())
                 else:
+                    state = json.loads((root / "state" / "state.json").read_text(encoding="utf-8"))
+                    self.assertEqual(state["lastOperation"], args[0])
                     history = json.loads((root / "state" / "recommended-skills.json").read_text(encoding="utf-8"))
                     self.assertEqual(history[os.path.normcase(str(path.resolve()))]["skills"], [])
 
-    def test_accepted_recommendation_refreshes_a_healthy_skill_source(self) -> None:
+    def test_enforced_recommendation_preview_does_not_refresh_a_healthy_skill_source(self) -> None:
         before = {"source": "owner/recommended", "agent": "universal", "skills": ["*"], "checkSkills": ["keep"]}
         after = {**before, "skills": ["keep"]}
         with tempfile.TemporaryDirectory() as directory:
@@ -2827,11 +2836,16 @@ class DotAiTests(unittest.TestCase):
                 mock.patch.object(releases, "latest_release_version", return_value=None),
                 contextlib.redirect_stdout(output),
             ):
-                result = cli.main(["--manifest", str(manifest_path), "sync", "--recommended-skills", "--enforce", "--dry-run"])
+                result = cli.main(["--manifest", str(manifest_path), "recommendations", "--only", "skills", "--enforce"])
             self.assertEqual(result, 0)
-            self.assertIn("Reconcile skills from owner/recommended", output.getvalue())
+            self.assertIn("owner/recommended", output.getvalue())
+            self.assertIn("keep", output.getvalue())
+            self.assertNotIn("Reconcile skills from", output.getvalue())
+            self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8")), manifest)
+            self.assertEqual(skill_file.read_text(encoding="utf-8"), "# keep\n")
+            self.assertFalse((home / "state").exists())
 
-    def test_recommended_skill_sync_accepts_all_without_overwriting_custom_skills(self) -> None:
+    def test_recommendations_retire_skills_but_leave_installation_to_apply(self) -> None:
         retired = {
             "source": "owner/retired",
             "agent": "universal",
@@ -2901,19 +2915,18 @@ class DotAiTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"DOTAI_HOME": str(root), "DOTAI_STATE_DIR": str(state_root)}, clear=False),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
                 mock.patch.object(releases, "latest_release_version", return_value=None),
-                mock.patch.object(omp_config, "reconcile_omp_extensions"),
-                mock.patch.object(omp_config, "reconcile_plugins"),
-                mock.patch.object(mcp_config, "sync_mcp", return_value=False),
                 mock.patch.object(runtime.Runner, "output", side_effect=[installed, "[]"]),
-                mock.patch.object(runtime.Runner, "run", side_effect=install_skill),
                 mock.patch("builtins.input", return_value="a"),
                 contextlib.redirect_stdout(output),
             ):
-                try:
-                    result = cli.main(["--manifest", str(path), "sync", "--recommended-skills"])
-                except SystemExit as exc:
-                    result = exc.code
-                self.assertEqual(result, 0)
+                previous_state = (state_root / "state.json").read_bytes()
+                with mock.patch.object(runtime.Runner, "run", side_effect=AssertionError("unexpected installer")):
+                    self.assertEqual(cli.main(["--manifest", str(path), "recommendations", "apply", "--only", "skills"]), 0)
+                self.assertEqual((state_root / "state.json").read_bytes(), previous_state)
+                self.assertFalse((skill_root / "old-skill").exists())
+                self.assertFalse((skill_root / "new-skill").exists())
+                with mock.patch.object(runtime.Runner, "run", side_effect=install_skill):
+                    self.assertEqual(cli.main(["--manifest", str(path), "apply", "--only", "skills"]), 0)
 
             updated = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(updated["skills"], [custom, added])
@@ -2926,7 +2939,7 @@ class DotAiTests(unittest.TestCase):
             self.assertIn("owner/retired", output.getvalue())
             self.assertIn("owner/added", output.getvalue())
 
-    def test_enforced_recommended_skill_sync_adopts_matching_sources_and_removes_retired_skills(self) -> None:
+    def test_enforced_recommendations_adopt_matching_sources_and_remove_retired_skills(self) -> None:
         before = {
             "source": "owner/recommended",
             "agent": "universal",
@@ -3006,22 +3019,18 @@ class DotAiTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"DOTAI_HOME": str(root), "DOTAI_STATE_DIR": str(state_root)}, clear=False),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
                 mock.patch.object(releases, "latest_release_version", return_value=None),
-                mock.patch.object(omp_config, "reconcile_omp_extensions"),
-                mock.patch.object(omp_config, "reconcile_plugins"),
-                mock.patch.object(mcp_config, "sync_mcp", return_value=False),
                 mock.patch.object(runtime.Runner, "output", side_effect=[installed, remaining]),
                 mock.patch.object(runtime.Runner, "run", side_effect=install_skill),
-                mock.patch("builtins.input", return_value="a"),
+                mock.patch("builtins.input", side_effect=["n", "a"]),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
-                try:
-                    result = cli.main(
-                        ["--manifest", str(path), "sync", "--recommended-skills", "--enforce"]
-                    )
-                except SystemExit as exc:
-                    result = exc.code
-
-            self.assertEqual(result, 0)
+                self.assertEqual(cli.main([
+                    "--manifest", str(path), "recommendations", "apply", "--only", "skills", "--enforce",
+                ]), 0)
+                self.assertFalse((state_root / "state.json").exists())
+                self.assertFalse((skill_root / "retired").exists())
+                self.assertEqual((skill_root / "keep" / "SKILL.md").read_text(encoding="utf-8"), "keep")
+                self.assertEqual(cli.main(["--manifest", str(path), "apply", "--only", "skills"]), 0)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["skills"], [after, custom])
             history = json.loads((state_root / "recommended-skills.json").read_text(encoding="utf-8"))
             self.assertEqual(
@@ -3109,7 +3118,6 @@ class DotAiTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 updated, managed = skill_recommendations.review_recommended_skills(manifest, path, runner)
-                app_state.save_state(path, runner, "sync", managed)
                 _, pending, _ = skill_recommendations.recommended_skill_plan(updated, path)
 
             self.assertEqual(updated["skills"], [retired, added])
@@ -3182,20 +3190,19 @@ class DotAiTests(unittest.TestCase):
             second_manifest["skills"] = [second]
             first_path.write_text(json.dumps(first_manifest), encoding="utf-8")
             second_path.write_text(json.dumps(second_manifest), encoding="utf-8")
-            runner = runtime.Runner("ubuntu")
             with (
                 mock.patch.dict(os.environ, {"DOTAI_STATE_DIR": str(state_root)}, clear=False),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
             ):
-                app_state.save_state(first_path, runner, "sync", [first])
-                app_state.save_state(second_path, runner, "sync", [second])
+                app_state.save_managed_recommendations(first_path, [first])
+                app_state.save_managed_recommendations(second_path, [second])
                 _, first_changes, _ = skill_recommendations.recommended_skill_plan(first_manifest, first_path)
                 _, second_changes, _ = skill_recommendations.recommended_skill_plan(second_manifest, second_path)
 
             self.assertEqual([(change["kind"], change["source"]) for change in first_changes], [("remove", "owner/first")])
             self.assertEqual([(change["kind"], change["source"]) for change in second_changes], [("remove", "owner/second")])
 
-    def test_recommended_skill_sync_writes_manifest_before_uninstalling(self) -> None:
+    def test_skill_adoption_writes_manifest_before_uninstalling(self) -> None:
         retired = {"source": "owner/retired", "agent": "universal", "skills": ["old-skill"]}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -3233,7 +3240,7 @@ class DotAiTests(unittest.TestCase):
             self.assertEqual(history[os.path.normcase(str(path.resolve()))], {"version": 1, "skills": [retired]})
 
 
-    def test_recommended_skill_sync_restores_manifest_when_removal_verification_fails(self) -> None:
+    def test_skill_adoption_restores_manifest_when_removal_verification_fails(self) -> None:
         retired = {"source": "owner/retired", "agent": "universal", "skills": ["old-skill"]}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -3290,36 +3297,31 @@ class DotAiTests(unittest.TestCase):
                 {"version": 1, "skills": [retired]},
             )
 
-    def test_accepted_recommendations_persist_when_unrelated_sync_fails(self) -> None:
+    def test_accepted_recommendations_persist_when_subsequent_apply_fails(self) -> None:
         added = {"source": "owner/added", "agent": "universal", "skills": ["new-skill"]}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "stack.json"
             example_path = root / "stack.example.json"
             state_root = root / "state"
-            manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
-            example = self.minimal_manifest("~/.omp/agent/mcp.json")
-            example["skills"] = [added]
+            target = root / "mcp.json"
+            target.write_text("{invalid json", encoding="utf-8")
+            manifest = self.minimal_manifest(str(target))
             path.write_text(json.dumps(manifest), encoding="utf-8")
-            example_path.write_text(json.dumps(example), encoding="utf-8")
-
-            def fail_extension_sync(_manifest: dict, runner: runtime.Runner) -> None:
-                runner.failures.append("unrelated extension failure")
+            example_path.write_text(json.dumps({**manifest, "skills": [added]}), encoding="utf-8")
 
             with (
-                mock.patch.dict(os.environ, {"DOTAI_STATE_DIR": str(state_root)}, clear=False),
+                mock.patch.dict(os.environ, {"DOTAI_HOME": str(root), "DOTAI_STATE_DIR": str(state_root)}),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
                 mock.patch.object(releases, "latest_release_version", return_value=None),
-                mock.patch.object(omp_config, "reconcile_omp_extensions", side_effect=fail_extension_sync),
-                mock.patch.object(skill_manager, "reconcile_skills"),
-                mock.patch.object(omp_config, "reconcile_plugins"),
-                mock.patch.object(mcp_config, "sync_mcp", return_value=False),
                 mock.patch("builtins.input", return_value="a"),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(cli.main(["--manifest", str(path), "sync", "--recommended-skills"]), 1)
+                self.assertEqual(cli.main(["--manifest", str(path), "recommendations", "apply", "--only", "skills"]), 0)
+                self.assertEqual(cli.main(["--manifest", str(path), "apply", "--only", "mcp"]), 1)
 
-            self.assertTrue((state_root / "recommended-skills.json").is_file())
+            self.assertFalse((state_root / "state.json").exists())
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["skills"], [added])
             history = json.loads((state_root / "recommended-skills.json").read_text(encoding="utf-8"))
             self.assertEqual(history[os.path.normcase(str(path.resolve()))], {"version": 1, "skills": [added]})
 
@@ -3704,13 +3706,13 @@ class DotAiTests(unittest.TestCase):
                     else:
                         self.assertNotIn("[UPDATE]", output.getvalue())
 
-    def test_release_warning_is_checked_by_status_sync_and_install(self) -> None:
+    def test_release_warning_is_checked_by_status_and_apply(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "stack.json"
             manifest = self.minimal_manifest(str(Path(directory) / "mcp.json"))
             manifest["mcp"]["servers"] = {}
             path.write_text(json.dumps(manifest), encoding="utf-8")
-            for command in ("status", "sync", "install"):
+            for command in ("status", "apply"):
                 response = mock.MagicMock()
                 response.__enter__.return_value = response
                 response.read.return_value = b'{"tag_name": "v1.3.0"}'

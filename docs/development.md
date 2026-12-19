@@ -128,7 +128,7 @@ Package-version probes capture bytes and strictly decode both stdout and stderr 
 
 Healthy-skill refresh fixtures need complete skills.sh v3 source metadata and an independently verified Git tree hash for the configured agent's entire installed folder, including supporting files and executable modes. Isolate `XDG_STATE_HOME` and `GH_HOST`; the authoritative lock path and source host affect ownership. Source-only locks or a matching `SKILL.md` do not prove ownership of an independent agent copy.
 
-Exercise documented mutation commands against an initialized, explicit temporary manifest. Isolate `HOME`, `DOTAI_HOME`, `DOTAI_STATE_DIR`, and `XDG_STATE_HOME` when testing external tools or configuration writes; preserve personal manifests, credentials, and OMP settings. Follow additions with `validate` and the appropriate preview: `sync --dry-run` for skills/MCP/plugins, or `install --dry-run` for packages.
+Exercise documented mutation commands against an initialized, explicit temporary manifest. Isolate `HOME`, `DOTAI_HOME`, `DOTAI_STATE_DIR`, and `XDG_STATE_HOME` when testing external tools or configuration writes; preserve personal manifests, credentials, and OMP settings. Follow additions with `validate` and the appropriate preview: `plan` for the whole stack or `plan --only skills` for a single section.
 
 Routing smoke checks require OMP to be installed, opened at least once, and authenticated to a supported provider. Preview against an existing test manifest, not the personal `stack.json`:
 

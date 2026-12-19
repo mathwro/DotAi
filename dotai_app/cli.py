@@ -19,8 +19,40 @@ from . import state as app_state
 from . import terminal
 
 
+class _RootParser(argparse.ArgumentParser):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.groups: dict[str, list[tuple[str, str]]] = {}
+
+    def format_help(self) -> str:
+        lines = [
+            "DotAi manages your AI development tools, skills and integrations.",
+            "", terminal.heading("Quick start:"),
+        ]
+        for index, (name, hint) in enumerate((
+            ("plan", "Preview setup without writing files."),
+            ("apply", "Install and configure your stack."),
+            ("status", "Check that everything is ready."),
+        ), 1):
+            example = terminal.styled(f"{self.prog} {name:<8}", "cyan")
+            lines.append(f"  {index}. {example}  {hint}")
+        for title, commands in self.groups.items():
+            lines.extend(("", terminal.heading(f"{title}:")))
+            for name, description in commands:
+                lines.append(f"  {terminal.styled(name.ljust(16), 'cyan')}  {description}")
+        self.description = "\n".join(lines)
+        return super().format_help()
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="dotai", description="Install and reconcile a portable AI development stack.")
+    invocation = "python dotai.py" if os.name == "nt" else "./dotai.py"
+    parser = _RootParser(
+        prog=invocation, add_help=False,
+        usage="%(prog)s [options] COMMAND [arguments]",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=f"For options and examples, try {invocation} apply --help.",
+    )
+    parser.add_argument("-h", "--help", action="store_true", help="Show this help and exit")
     parser.add_argument("--manifest", type=Path, default=manifests.DEFAULT_MANIFEST, help="Stack manifest (default: stack.json)")
     parser.add_argument("--platform", choices=["windows", "wsl", "ubuntu", "arch", "macos", "linux", "unix"], help=argparse.SUPPRESS)
     parser.add_argument("--verbose", action="store_true", help="Show sanitized commands and bounded diagnostic output")
@@ -30,98 +62,48 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Color output: auto for terminals, always, or never (default: auto)",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
-    install = sub.add_parser("install", help="Install missing components and synchronize configuration")
-    install.add_argument("--force", action="store_true", help="Reinstall components already present")
-    install.add_argument("--dry-run", action="store_true", help="Print actions without changing the machine")
-    install.add_argument(
-        "--recommended",
-        action="store_true",
-        help="Review repository-recommended baseline additions, updates, and removals",
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND", prog=invocation,
+                               parser_class=argparse.ArgumentParser, help=argparse.SUPPRESS)
+
+    def register(group: str, name: str, summary: str, **kwargs) -> argparse.ArgumentParser:
+        parser.groups.setdefault(group, []).append((name, summary))
+        kwargs.setdefault("description", summary)
+        return sub.add_parser(name, **kwargs)
+
+    plan = register("Manage your stack", "plan", "Preview setup or updates without applying changes")
+    plan.add_argument(
+        "operation", nargs="?", choices=("apply", "update"), default="apply",
+        help="Operation to preview (default: apply)",
     )
-    install.add_argument(
-        "--enforce",
-        action="store_true",
-        help="Propose exact baseline entries for locally differing recommended items",
+    apply = register(
+        "Manage your stack", "apply", "Install missing tools and synchronize your stack",
+        description="Apply stack.json, creating it from the curated example on first use.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=f"Examples:\n  {invocation} apply --only skills\n  {invocation} apply --target RTK",
     )
-    install.add_argument(
-        "--only",
-        dest="only_sections",
-        action="append",
-        choices=list(integrations.COMMAND_SECTIONS["install"]),
-        help="Restrict execution to selected stack sections; repeatable",
-    )
-    install.add_argument(
-        "--target",
-        dest="targets",
-        action="append",
-        metavar="IDENTIFIER",
-        help="Restrict execution to matching declared components; repeatable",
-    )
-    update = sub.add_parser("update", help="Update core components, refresh declared skills, and synchronize configuration")
-    update.add_argument("--dry-run", action="store_true")
-    update.add_argument(
-        "--include-dependencies",
-        action="store_true",
-        help="Also update installed packages marked as dependencies",
-    )
-    update.add_argument(
-        "--recommended",
-        action="store_true",
-        help="Review repository-recommended baseline additions, updates, and removals",
-    )
-    update.add_argument(
-        "--enforce",
-        action="store_true",
-        help="Propose exact baseline entries for locally differing recommended items",
-    )
-    update.add_argument(
-        "--only",
-        dest="only_sections",
-        action="append",
-        choices=list(integrations.COMMAND_SECTIONS["update"]),
-        help="Restrict execution to selected stack sections; repeatable",
-    )
-    update.add_argument(
-        "--target",
-        dest="targets",
-        action="append",
-        metavar="IDENTIFIER",
-        help="Restrict execution to matching declared components; repeatable",
-    )
-    sync = sub.add_parser("sync", help="Synchronize skills, plugins, and MCP configuration")
-    sync.add_argument("--dry-run", action="store_true")
-    sync.add_argument("--update-skills", action="store_true", help="Refresh already installed skills")
-    sync.add_argument(
-        "--recommended",
-        action="store_true",
-        help="Review repository-recommended baseline additions, updates, and removals",
-    )
-    sync.add_argument(
-        "--recommended-skills",
-        action="store_true",
-        help="Review repository-recommended skill additions, updates, and removals",
-    )
-    sync.add_argument(
-        "--enforce",
-        action="store_true",
-        help="Enforce exact recommendations (and offer user-skill cleanup with --recommended-skills)",
-    )
-    sync.add_argument(
-        "--only",
-        dest="only_sections",
-        action="append",
-        choices=list(integrations.COMMAND_SECTIONS["sync"]),
-        help="Restrict execution to selected stack sections; repeatable",
-    )
-    sync.add_argument(
-        "--target",
-        dest="targets",
-        action="append",
-        metavar="IDENTIFIER",
-        help="Restrict execution to matching declared components; repeatable",
-    )
-    configure = sub.add_parser("configure", help="Configure explicit post-authentication integrations")
+    status = register("Check your setup", "status", "Check installed tools and configured integrations")
+    register("Check your setup", "doctor", "Diagnose problems and missing prerequisites")
+    register("Check your setup", "validate", "Check your stack manifest for errors")
+    apply.add_argument("--force", action="store_true", help="Reinstall present tools and refresh skills")
+    apply.add_argument("--update-skills", action="store_true", help="Refresh already installed skills")
+    update = register("Manage your stack", "update", "Update core tools and refresh skills and integrations")
+    update.add_argument("--include-dependencies", action="store_true", help="Also update installed dependencies")
+    recommendations = register("Customize your stack", "recommendations", "Review or adopt changes to the curated stack")
+    recommendations.add_argument("action", nargs="?", choices=("apply",), help="Review and adopt selected changes")
+    recommendations.add_argument("--only", choices=("skills",), help="Review skill recommendations only")
+    recommendations.add_argument("--enforce", action="store_true", help="Include local differences; with --only skills, offer cleanup separately")
+    for command, sections in ((plan, "apply"), (apply, "apply"), (update, "update")):
+        if command is not plan:
+            command.add_argument("--dry-run", action="store_true", help="Preview without applying changes")
+        command.add_argument(
+            "--only", dest="only_sections", action="append", choices=integrations.COMMAND_SECTIONS[sections],
+            help="Restrict execution to selected stack sections; repeatable",
+        )
+        command.add_argument(
+            "--target", dest="targets", action="append", metavar="IDENTIFIER",
+            help="Restrict execution to matching declared components; repeatable",
+        )
+    configure = register("Customize your stack", "configure", "Set up optional OMP routing after sign-in")
     configure_sub = configure.add_subparsers(dest="configure_target", required=True)
     configure_routing = configure_sub.add_parser("omp-routing", help="Configure OMP multi-provider model routing")
     configure_routing.add_argument("--dry-run", action="store_true")
@@ -130,11 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["anthropic", "openai-codex"],
         help="Interactive primary when both Anthropic and Codex are authenticated",
     )
-    sub.add_parser("version", help="Print the current DotAi version")
-    sub.add_parser("init", help="Generate a new manifest from stack.example.json")
-    fix = sub.add_parser("fix", help="Review and migrate legacy Pi-targeted skills to OMP")
+    register("About", "version", "Show the DotAi version and check for updates")
+    register("About", "platform", "Show the detected platform")
+    register("Customize your stack", "init", "Create a manifest from the curated example")
+    fix = register("Check your setup", "fix", "Review and migrate legacy Pi skills to OMP")
     fix.add_argument("--dry-run", action="store_true", help="Show the migration without changing files or machine state")
-    add = sub.add_parser("add", help="Add a tool, skill, marketplace, plugin, or MCP server to the manifest")
+    add = register("Customize your stack", "add", "Add a tool, skill, marketplace, plugin or MCP server")
     add_sub = add.add_subparsers(dest="kind", required=True)
 
     add_tool = add_sub.add_parser("tool", help="Add or replace a command-line tool")
@@ -193,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_mcp.add_argument("--cwd", help="Working directory for stdio servers")
     add_mcp.add_argument("--timeout", type=int, metavar="SECONDS", help="Server timeout in non-negative seconds")
 
-    remove = sub.add_parser("remove", help="Remove a tool, skill, marketplace, plugin, or MCP server from the manifest")
+    remove = register("Customize your stack", "remove", "Remove an entry and optionally uninstall it")
     remove_sub = remove.add_subparsers(dest="kind", required=True)
 
     remove_tool = remove_sub.add_parser("tool", help="Remove a command-line tool from the manifest")
@@ -220,7 +203,6 @@ def build_parser() -> argparse.ArgumentParser:
     remove_mcp.add_argument("name")
     remove_mcp.add_argument("--uninstall", action="store_true", help="Also remove the server entry from the managed MCP target file")
     remove_mcp.add_argument("--dry-run", action="store_true", help="Show actions without changing files or machine state")
-    status = sub.add_parser("status", help="Show installed and configured components")
     status.add_argument(
         "--only",
         dest="only_sections",
@@ -235,31 +217,22 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="IDENTIFIER",
         help="Restrict status output to matching declared components; repeatable",
     )
-    sub.add_parser("doctor", help="Check commands, configuration, and platform prerequisites")
-    sub.add_parser("validate", help="Validate the manifest")
-    sub.add_parser("platform", help="Print the detected platform")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    terminal.configure_color(args.color)
+    if args.help or args.command is None:
+        parser.print_help()
+        return 0
     only_sections = getattr(args, "only_sections", None)
     targets = getattr(args, "targets", None)
     is_scoped = bool(only_sections or targets)
-    if is_scoped and (
-        getattr(args, "recommended", False)
-        or getattr(args, "recommended_skills", False)
-        or getattr(args, "enforce", False)
-    ):
-        parser.error("--only and --target cannot be combined with --recommended, --recommended-skills, or --enforce")
-    if args.command == "sync" and args.recommended and args.recommended_skills:
-        parser.error("--recommended and --recommended-skills cannot be combined")
-    if args.command == "sync" and args.enforce and not (args.recommended or args.recommended_skills):
-        parser.error("--enforce requires --recommended or --recommended-skills")
-    if args.command in {"install", "update"} and args.enforce and not args.recommended:
-        parser.error("--enforce requires --recommended")
-    terminal.configure_color(args.color)
+    planning = args.command == "plan"
+    mode = args.operation if planning else args.command
+    preview = planning or (args.command == "recommendations" and not args.action)
     if args.platform:
         os.environ["DOTAI_PLATFORM"] = args.platform
     if args.command == "version":
@@ -270,11 +243,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "platform":
         terminal.say(platform_name)
         return 0
-    if args.command in {"install", "status", "sync"}:
-        if getattr(args, "dry_run", False):
-            releases.print_release_notice(persist_cache=False)
-        else:
-            releases.print_release_notice()
     if args.command == "init":
         try:
             if not manifests.initialize_manifest(args.manifest, allow_custom=True):
@@ -288,11 +256,14 @@ def main(argv: list[str] | None = None) -> int:
         args.command == "configure" and args.configure_target == "omp-routing"
     )
     try:
-        if manifests.initialize_default_manifest(args.manifest):
+        source = args.manifest
+        if preview:
+            if not source.exists() and source.resolve() == manifests.DEFAULT_MANIFEST.resolve():
+                source = manifests.EXAMPLE_MANIFEST
+                terminal.say(f"Using {source.name} without creating {args.manifest}.")
+        elif manifests.initialize_default_manifest(args.manifest):
             app_state.record_initialized_baseline(args.manifest)
-        manifest = manifests.load_manifest(
-            args.manifest, allow_legacy_routing=allow_legacy_routing
-        )
+        manifest = manifests.load_manifest(source, allow_legacy_routing=allow_legacy_routing)
     except (OSError, runtime.DotAiError) as exc:
         terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
         return 2
@@ -305,7 +276,25 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, runtime.DotAiError) as exc:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
-    runner = runtime.Runner(platform_name, getattr(args, "dry_run", False), args.verbose)
+    runner = runtime.Runner(platform_name, preview or getattr(args, "dry_run", False), args.verbose, planning=planning)
+    if args.command == "recommendations":
+        try:
+            if args.only == "skills":
+                updated, _ = skill_recommendations.review_recommended_skills(manifest, args.manifest, runner, args.enforce)
+            else:
+                updated, _, _ = skill_recommendations.review_recommended_stack(manifest, args.manifest, runner, args.enforce)
+        except (OSError, runtime.DotAiError) as exc:
+            terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
+            return 2
+        if runner.failures:
+            return 1
+        if updated != manifest:
+            if preview:
+                options = (" --only skills" if args.only else "") + (" --enforce" if args.enforce else "")
+                runner.say(f"Review with 'dotai recommendations apply{options}'.")
+            else:
+                runner.say("Run 'dotai plan' to preview and 'dotai apply' to install the selected changes.")
+        return 0
     if args.command == "remove":
         try:
             return integrations.remove_integration(args, manifest, args.manifest, runner)
@@ -328,92 +317,44 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     active_sections: set[str] | None = None
     preserve_skill_env = False
+    unselected_mcp_servers = None
     if is_scoped:
         try:
             scoped_manifest, active_sections = integrations.scope_manifest(
-                manifest, args.command, only_sections, targets
+                manifest, mode, only_sections, targets
             )
         except runtime.DotAiError as exc:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
         preserve_skill_env = len(scoped_manifest["skills"]) < len(manifest["skills"])
+        if targets and "mcp" in active_sections and args.command != "status":
+            selected = scoped_manifest["mcp"]["servers"]
+            unselected_mcp_servers = {
+                name: server for name, server in manifest["mcp"]["servers"].items() if name not in selected
+            }
         manifest = scoped_manifest
+    if args.command in {"apply", "status"}:
+        releases.print_release_notice(persist_cache=not runner.dry_run)
     if args.command == "status":
         return 0 if health.print_status(manifest, runner, sections=active_sections) else 1
     if args.command == "doctor":
         return 0 if health.doctor(manifest, runner) else 1
-    managed_skills = None
-    managed_baseline = None
-    refresh_sources: set[str] = set()
-    if args.command == "update" and (active_sections is None or "skills" in active_sections):
-        skill_manager.print_legacy_skill_notice(manifest)
-    if getattr(args, "recommended", False):
-        try:
-            old_skills = manifest["skills"]
-            manifest, managed_skills, managed_baseline = skill_recommendations.review_recommended_stack(
-                manifest, args.manifest, runner, args.enforce, mode=args.command
-            )
-            if runner.failures:
-                return 1
-            previous = {skill["source"]: skill for skill in old_skills}
-            refresh_sources = {
-                skill["source"] for skill in manifest["skills"]
-                if previous.get(skill["source"]) != skill
-            }
-        except (OSError, runtime.DotAiError) as exc:
-            terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
-            return 2
-    elif args.command == "sync":
-        if not args.recommended_skills:
-            if not is_scoped:
-                try:
-                    skill_recommendations.print_recommended_skill_notice(manifest, args.manifest)
-                except (OSError, runtime.DotAiError) as exc:
-                    terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
-                    return 2
-        else:
+    if planning:
+        runner.say(terminal.heading(f"Plan: {mode} on {runner.platform}"))
+        if not is_scoped:
             try:
-                old_skills = manifest["skills"]
-                manifest, managed_skills = skill_recommendations.review_recommended_skills(
-                    manifest, args.manifest, runner, args.enforce
-                )
-                if runner.failures:
-                    return 1
-                previous = {skill["source"]: skill for skill in old_skills}
-                refresh_sources = {
-                    skill["source"] for skill in manifest["skills"]
-                    if previous.get(skill["source"]) != skill
-                }
+                skill_recommendations.print_recommended_stack_notice(manifest, args.manifest)
             except (OSError, runtime.DotAiError) as exc:
                 terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
                 return 2
-    elif args.command in {"install", "update"} and not is_scoped:
-        try:
-            skill_recommendations.print_recommended_stack_notice(
-                manifest, args.manifest, args.command
-            )
-        except (OSError, runtime.DotAiError) as exc:
-            terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
-            return 2
-    if args.command == "sync":
-        return reconciliation.reconcile(
-            manifest, args.manifest, runner, "sync", managed_skills=managed_skills,
-            update_skills=args.update_skills, refresh_sources=refresh_sources,
-            recommended_only=args.recommended_skills and args.enforce,
-            managed_baseline=managed_baseline,
-            active_sections=active_sections,
-            preserve_skill_env=preserve_skill_env,
-        )
+    if mode == "update" and (active_sections is None or "skills" in active_sections):
+        skill_manager.print_legacy_skill_notice(manifest)
     return reconciliation.reconcile(
-        manifest,
-        args.manifest,
-        runner,
-        args.command,
-        getattr(args, "force", False),
-        getattr(args, "include_dependencies", False),
-        managed_skills=managed_skills,
-        refresh_sources=refresh_sources,
-        managed_baseline=managed_baseline,
+        manifest, args.manifest, runner, mode,
+        force=getattr(args, "force", False),
+        include_dependencies=getattr(args, "include_dependencies", False),
+        update_skills=getattr(args, "update_skills", False),
         active_sections=active_sections,
         preserve_skill_env=preserve_skill_env,
+        unselected_mcp_servers=unselected_mcp_servers,
     )

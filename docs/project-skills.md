@@ -10,7 +10,7 @@ These commands use the [Skills CLI](https://github.com/vercel-labs/skills), sele
 
 Project scope limits availability, not activation cost or permissions. Large playbooks, retrieved context, screenshots, and executable helpers still have a cost when used. Inspect the current upstream instructions and supporting files before installation or updates; the recommendations below are based on source review, not measured design-quality improvements or a security certification.
 
-DotAi's `add skill` and `sync` manage user-global manifest entries, not these project installations. Do not add these optional sources to `stack.json` just to use them in one project. Review the generated project `skills-lock.json` and skill files before committing them for teammates; keep runtime caches, screenshots, credentials, and browser profiles out of commits.
+DotAi's `add skill` and `apply` manage user-global manifest entries, not these project installations. Do not add these optional sources to `stack.json` just to use them in one project. Review the generated project `skills-lock.json` and skill files before committing them for teammates; keep runtime caches, screenshots, credentials, and browser profiles out of commits.
 
 Restart OMP after installation, then use `/skill:<name> <task>`. Installation does not create an image generator, browser runtime, or new tool permissions.
 

@@ -17,8 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
-from dotai_app import cli, manifest as manifests, mcp as mcp_config, omp as omp_config, packages as package_manager
-from dotai_app import recommendations, releases, runtime, skills as skill_manager, state, terminal
+from dotai_app import cli, manifest as manifests, recommendations, releases, runtime, state, terminal
 
 
 def minimal_manifest(mcp_target: str = "mcp.json") -> dict:
@@ -224,14 +223,16 @@ class BaselineRecommendationTests(unittest.TestCase):
             "ompExtensions": ["~/old-ext.ts"],
         })
 
+        baseline = self.state_dir / "recommended-baseline.json"
+        baseline_before = baseline.read_bytes()
         output = io.StringIO()
         with (
             mock.patch.dict(os.environ, {"LEAKED_TEST_SECRET": secret}),
-            mock.patch("builtins.input", side_effect=AssertionError("dry-run must not prompt")),
+            mock.patch("builtins.input", side_effect=AssertionError("preview must not prompt")),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("preview must not run commands")),
             contextlib.redirect_stdout(output),
         ):
-            runner = runtime.Runner("linux", dry_run=True)
-            proposed, _, _ = recommendations.review_recommended_stack(local, self.path, runner, enforce=False)
+            self.assertEqual(cli.main(["--manifest", str(self.path), "recommendations"]), 0)
 
         text = output.getvalue()
         self.assertNotIn(secret, text)
@@ -250,14 +251,19 @@ class BaselineRecommendationTests(unittest.TestCase):
         self.assertIn("Add MCP server local-stdio (stdio)", text)
         self.assertIn("Remove OMP extension ~/old-ext.ts", text)
         self.assertIn("Add OMP extension ~/.pi/agent/extensions/rtk.ts", text)
-        # Dry run did not mutate manifest, backups, or state
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), local)
         self.assertEqual(list(self.root.glob("stack.json.bak.*")), [])
-        self.assertEqual(proposed["mcp"]["servers"]["custom"], local["mcp"]["servers"]["custom"])
+        self.assertEqual(baseline.read_bytes(), baseline_before)
+        self.assertFalse(self.mcp_target.exists())
 
-    def test_install_recommended_applies_all_creates_private_backup_preserves_custom_and_runs_install(self) -> None:
-        gh_pkg = make_package("GitHub CLI", check="gh")
-        custom_pkg = make_package("MyTool", check="mytool")
+    def test_adoption_backs_up_manifest_and_preserves_custom_entries_without_installing_until_apply(self) -> None:
+        installed = self.root / "installed"
+        gh_pkg = {
+            "name": "GitHub CLI",
+            "check": [sys.executable, "-c", "import os, sys; sys.exit(not os.path.isfile(sys.argv[1]))", str(installed)],
+            "install": {"default": [[sys.executable, "-c", "import sys; open(sys.argv[1], 'w').close()", str(installed)]]},
+        }
+        custom_pkg = make_package("MyTool", check=sys.executable)
         skill_added = {
             "source": "owner/added",
             "agent": "universal",
@@ -283,24 +289,17 @@ class BaselineRecommendationTests(unittest.TestCase):
         example["ompExtensions"] = ["~/.pi/agent/extensions/rtk.ts"]
         self.write_manifests(local, example)
 
-        reconciled_manifests: list[dict] = []
-
-        def fake_packages(manifest, runner, mode, force, include_deps):
-            reconciled_manifests.append((mode, list(manifest["packages"])))
-
-        output = io.StringIO()
+        command = ["--manifest", str(self.path)]
         with (
-            mock.patch.object(package_manager, "reconcile_packages", side_effect=fake_packages),
-            mock.patch.object(omp_config, "reconcile_omp_extensions"),
-            mock.patch.object(skill_manager, "reconcile_skills"),
-            mock.patch.object(omp_config, "reconcile_plugins"),
-            mock.patch.object(mcp_config, "sync_mcp", return_value=True),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("adoption must not run installers")),
             mock.patch("builtins.input", return_value="a"),
-            contextlib.redirect_stdout(output),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
-            rc = cli.main(["--manifest", str(self.path), "install", "--recommended"])
+            self.assertEqual(cli.main([*command, "recommendations", "apply"]), 0)
 
-        self.assertEqual(rc, 0)
+        self.assertFalse(installed.exists())
+        self.assertFalse(self.mcp_target.exists())
+        self.assertFalse((self.state_dir / "state.json").exists())
         saved = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(saved["packages"], [custom_pkg, gh_pkg])
         self.assertEqual(saved["skills"], [custom_skill, skill_added])
@@ -315,10 +314,9 @@ class BaselineRecommendationTests(unittest.TestCase):
 
         backups = list(self.root.glob("stack.json.bak.*"))
         self.assertEqual(len(backups), 1)
+        self.assertEqual(json.loads(backups[0].read_text(encoding="utf-8")), local)
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
-
-        self.assertEqual(reconciled_manifests, [("install", [custom_pkg, gh_pkg])])
         self.assertEqual(state.managed_recommendations(self.path), [skill_added])
         self.assertEqual(
             state.managed_stack_baseline(self.path),
@@ -329,7 +327,13 @@ class BaselineRecommendationTests(unittest.TestCase):
             },
         )
 
-    def test_update_recommended_enforce_updates_modified_packages_without_deleting_custom_items(self) -> None:
+        with mock.patch.object(runtime, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main([*command, "apply", "--only", "packages", "--only", "mcp"]), 0)
+        self.assertTrue(installed.is_file())
+        self.assertEqual(json.loads(self.mcp_target.read_text(encoding="utf-8"))["mcpServers"], saved["mcp"]["servers"])
+        self.assertEqual(json.loads((self.state_dir / "state.json").read_text(encoding="utf-8"))["lastOperation"], "apply")
+
+    def test_enforced_adoption_updates_modified_packages_without_deleting_custom_items(self) -> None:
         old_rtk = make_package("RTK", check="rtk", install_cmd="unpinned")
         new_rtk = make_package("RTK", check="rtk", minimumVersion="0.43", install_cmd="pinned-v0.50.0")
         old_graphify = make_package(
@@ -348,27 +352,19 @@ class BaselineRecommendationTests(unittest.TestCase):
         example["packages"] = [new_rtk, new_graphify]
         self.write_manifests(local, example)
 
-        output = io.StringIO()
         with (
-            mock.patch.object(package_manager, "reconcile_packages") as pkg_mock,
-            mock.patch.object(omp_config, "reconcile_omp_extensions"),
-            mock.patch.object(skill_manager, "reconcile_skills"),
-            mock.patch.object(omp_config, "reconcile_plugins"),
-            mock.patch.object(mcp_config, "sync_mcp", return_value=True),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("adoption must not update packages")),
             mock.patch("builtins.input", return_value="a"),
-            contextlib.redirect_stdout(output),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
-            rc = cli.main(["--manifest", str(self.path), "update", "--recommended", "--enforce"])
+            self.assertEqual(cli.main(["--manifest", str(self.path), "recommendations", "apply", "--enforce"]), 0)
 
-        self.assertEqual(rc, 0)
         saved = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(saved["packages"], [new_rtk, new_graphify, custom_pkg])
         self.assertEqual(saved["mcp"]["servers"], {"my-mcp": custom_mcp})
-        pkg_mock.assert_called_once()
-        self.assertEqual(pkg_mock.call_args[0][0]["packages"], [new_rtk, new_graphify, custom_pkg])
-        self.assertEqual(pkg_mock.call_args[0][2], "update")
+        self.assertEqual(state.managed_stack_baseline(self.path)["packages"], [new_rtk, new_graphify])
 
-    def test_review_each_and_none_choices_and_sync_package_hint(self) -> None:
+    def test_review_none_leaves_manifest_untouched_and_each_adopts_only_selected_entries(self) -> None:
         gh_pkg = make_package("GitHub CLI", check="gh")
         mcp_srv = {"type": "http", "url": "https://mcp.context7.com/mcp"}
         local = minimal_manifest(str(self.mcp_target))
@@ -378,40 +374,23 @@ class BaselineRecommendationTests(unittest.TestCase):
         example["ompExtensions"] = ["~/.pi/agent/extensions/rtk.ts"]
         self.write_manifests(local, example)
 
-        # First test 'none' -> no manifest write, no backup
-        out_none = io.StringIO()
-        with (
-            mock.patch.object(omp_config, "reconcile_omp_extensions"),
-            mock.patch.object(skill_manager, "reconcile_skills"),
-            mock.patch.object(omp_config, "reconcile_plugins"),
-            mock.patch.object(mcp_config, "sync_mcp", return_value=True),
-            mock.patch("builtins.input", return_value="n"),
-            contextlib.redirect_stdout(out_none),
-        ):
-            self.assertEqual(cli.main(["--manifest", str(self.path), "sync", "--recommended"]), 0)
+        command = ["--manifest", str(self.path), "recommendations", "apply"]
+        with mock.patch("builtins.input", return_value="n"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(command), 0)
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), local)
         self.assertEqual(list(self.root.glob("stack.json.bak.*")), [])
 
-        # Next test 'each' -> accept package (y), reject mcp (n), accept extension (y)
-        # And verify sync never runs package_manager.reconcile_packages, and prints a hint for packages!
-        out_each = io.StringIO()
-        answers = iter(["e", "y", "n", "y"])
         with (
-            mock.patch.object(package_manager, "reconcile_packages", side_effect=AssertionError("sync must not run packages")),
-            mock.patch.object(omp_config, "reconcile_omp_extensions"),
-            mock.patch.object(skill_manager, "reconcile_skills"),
-            mock.patch.object(omp_config, "reconcile_plugins"),
-            mock.patch.object(mcp_config, "sync_mcp", return_value=True),
-            mock.patch("builtins.input", side_effect=lambda _prompt: next(answers)),
-            contextlib.redirect_stdout(out_each),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("adoption must not run installers")),
+            mock.patch("builtins.input", side_effect=["e", "y", "n", "y"]),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
-            self.assertEqual(cli.main(["--manifest", str(self.path), "sync", "--recommended"]), 0)
+            self.assertEqual(cli.main(command), 0)
 
         saved = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(saved["packages"], [gh_pkg])
         self.assertEqual(saved["mcp"]["servers"], {})
         self.assertEqual(saved["ompExtensions"], ["~/.pi/agent/extensions/rtk.ts"])
-        self.assertIn("install", out_each.getvalue())
         self.assertEqual(
             state.managed_stack_baseline(self.path),
             {
@@ -426,42 +405,54 @@ class BaselineRecommendationTests(unittest.TestCase):
         self.write_manifests(local, local)
         original = self.path.read_bytes()
         for bad_args in (
-            ["install", "--enforce"],
+            ["apply", "--recommended"],
+            ["apply", "--recommended-skills"],
+            ["apply", "--enforce"],
+            ["update", "--recommended"],
+            ["update", "--recommended-skills"],
             ["update", "--enforce"],
-            ["sync", "--enforce"],
-            ["sync", "--recommended", "--recommended-skills"],
+            ["recommendations", "--dry-run"],
+            ["recommendations", "apply", "--dry-run"],
+            ["recommendations", "apply", "--update-skills"],
         ):
-            with self.subTest(bad_args=bad_args), contextlib.redirect_stderr(io.StringIO()):
+            errors = io.StringIO()
+            with self.subTest(bad_args=bad_args), contextlib.redirect_stderr(errors):
                 with self.assertRaises(SystemExit) as ctx:
                     cli.main(["--manifest", str(self.path), *bad_args])
                 self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("unrecognized arguments", errors.getvalue())
                 self.assertEqual(self.path.read_bytes(), original)
 
-    def test_install_and_update_print_concise_baseline_notice_without_prompting_or_mutating(self) -> None:
+    def test_only_unscoped_plans_announce_available_baseline_changes(self) -> None:
         gh_pkg = make_package("GitHub CLI", check="gh")
         local = minimal_manifest(str(self.mcp_target))
         example = minimal_manifest(str(self.mcp_target))
         example["packages"] = [gh_pkg]
+        example["skills"] = [{"source": "owner/new", "skills": ["new"]}]
         self.write_manifests(local, example)
-        original = self.path.read_text(encoding="utf-8")
+        original = self.path.read_bytes()
 
-        for mode in ("install", "update"):
-            with self.subTest(mode=mode):
-                output = io.StringIO()
-                with (
-                    mock.patch.object(package_manager, "reconcile_packages"),
-                    mock.patch.object(omp_config, "reconcile_omp_extensions"),
-                    mock.patch.object(skill_manager, "reconcile_skills"),
-                    mock.patch.object(omp_config, "reconcile_plugins"),
-                    mock.patch.object(mcp_config, "sync_mcp", return_value=True),
-                    mock.patch("builtins.input", side_effect=AssertionError("must not prompt")),
-                    contextlib.redirect_stdout(output),
-                ):
-                    rc = cli.main(["--manifest", str(self.path), mode, "--dry-run"])
-                self.assertEqual(rc, 0)
-                self.assertIn("GitHub CLI", output.getvalue())
-                self.assertIn(f"{mode} --recommended", output.getvalue())
-                self.assertEqual(self.path.read_text(encoding="utf-8"), original)
+        for args, notice in (
+            (["plan"], True),
+            (["plan", "apply"], True),
+            (["plan", "update"], True),
+            (["plan", "--only", "skills"], False),
+            (["apply", "--dry-run"], False),
+            (["update", "--dry-run"], False),
+            (["apply"], False),
+            (["update"], False),
+        ):
+            output = io.StringIO()
+            with (
+                self.subTest(args=args),
+                mock.patch.object(runtime, "ROOT", self.root),
+                mock.patch("builtins.input", side_effect=AssertionError("must not prompt")),
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(cli.main(["--manifest", str(self.path), *args]), 0)
+                for entry in ("GitHub CLI", "owner/new"):
+                    self.assertEqual(entry in output.getvalue(), notice, output.getvalue())
+                self.assertEqual(self.path.read_bytes(), original)
 
     def test_retired_skill_failure_during_stack_review_restores_manifest_and_preserves_state(self) -> None:
         retired_skill = {
@@ -485,7 +476,7 @@ class BaselineRecommendationTests(unittest.TestCase):
             mock.patch("builtins.input", return_value="a"),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            rc = cli.main(["--manifest", str(self.path), "install", "--recommended"])
+            rc = cli.main(["--manifest", str(self.path), "recommendations", "apply"])
 
         self.assertEqual(rc, 1)
         self.assertEqual(self.path.read_bytes(), manifest_before)
@@ -509,7 +500,7 @@ class BaselineRecommendationTests(unittest.TestCase):
         self.assertEqual(baseline["ompExtensions"], ["~/.pi/agent/extensions/rtk.ts"])
 
     def test_initialized_manifest_owns_example_baseline_before_any_successful_run(self) -> None:
-        # A first install that fails must still let later example recipe changes be adopted, not DRIFT.
+        # A failed first apply must not turn later example recipe changes into DRIFT.
         old_graphify = make_package("Graphify", check="graphify", install_cmd="uv tool install graphifyy")
         new_graphify = make_package("Graphify", check="graphify", install_cmd="uv tool install --python 3.13 graphifyy")
         skill = {"source": "owner/skills", "agent": "pi", "skills": ["one"]}

@@ -281,37 +281,131 @@ class ScopedExecutionTests(unittest.TestCase):
         if log_path.exists():
             log_path.unlink()
 
-    # 1. Conflict guards and CLI validation
-    def test_conflict_guard_rejects_only_and_target_with_recommendation_flags(self) -> None:
-        cases = [
-            ["install", "--only", "packages", "--recommended"],
-            ["install", "--target", "RTK", "--recommended"],
-            ["install", "--only", "packages", "--recommended", "--enforce"],
-            ["update", "--only", "skills", "--recommended"],
-            ["update", "--target", "RTK", "--recommended", "--enforce"],
-            ["sync", "--only", "mcp", "--recommended"],
-            ["sync", "--only", "skills", "--recommended-skills"],
-            ["sync", "--target", "context7", "--recommended-skills"],
-            ["sync", "--target", "context7", "--recommended-skills", "--enforce"],
-            ["sync", "--only", "mcp", "--enforce"],
-        ]
-        for argv in cases:
-            with self.subTest(argv=argv):
-                code, _, err = self.run_cli(argv)
-                self.assertEqual(code, 2)
-                self.assertIn(
-                    "--only and --target cannot be combined with --recommended, --recommended-skills, or --enforce",
-                    err,
-                )
-        self.assertEqual(self.logged_commands(), [])
+    def test_no_command_shows_setup_help_without_initializing_the_stack(self) -> None:
+        self.manifest_path.unlink()
+        code, out, err = self.run_cli([])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.run_cli(["--help"]), (0, out, ""))
+        for command in ("plan", "apply", "status"):
+            self.assertIn(f"dotai.py {command}", out)
+        self.assertFalse(self.manifest_path.exists())
+        self.assertFalse((self.root / "state").exists())
+        self.assertEqual(self.run_cli(["unknown"])[0], 2)
+        self.assertEqual(self.run_cli(["add"])[0], 2)
 
-    def test_sync_rejects_only_packages(self) -> None:
-        code, _, err = self.run_cli(["sync", "--only", "packages"])
+    def test_help_color_respects_explicit_mode_and_preserves_groups(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(["--color", "always", "--help"]), 0)
+        colored = output.getvalue()
+        _, plain, _ = self.run_cli(["--help"])
+        self.assertIn("\033[", colored)
+        self.assertNotIn("\033[", plain)
+        self.assertEqual(terminal._ESCAPE.sub("", colored), plain)
+        checks = plain.split("Check your setup:")[1].split("\n\n")[0]
+        self.assertIn("doctor", checks)
+        self.assertIn("status", checks)
+        self.assertNotIn("recommendations", checks)
+
+    def test_plan_previews_update_without_applying_or_adopting_recommendations(self) -> None:
+        self.manifest_data["packages"][1]["updateGroup"] = "dependency"
+        self.manifest_data["mcp"]["servers"]["mslearn"]["headers"] = {"Authorization": "LEARN_AUTH_FROM_ENV"}
+        example = json.loads(json.dumps(self.manifest_data))
+        example["mcp"]["servers"]["suggested"] = {"url": "https://example.test/mcp"}
+        self.write_manifests(self.manifest_data, example)
+        (self.home / "packages.json").write_text('{"Graphify":"1.0"}', encoding="utf-8")
+        self.mcp_target.write_text(json.dumps({"mcpServers": {
+            "local": self.manifest_data["mcp"]["servers"]["context7"],
+        }}), encoding="utf-8")
+        original = {path: path.read_bytes() for path in (self.mcp_target, self.manifest_path)}
+
+        code, out, err = self.run_cli(["plan", "update"])
+        self.assertEqual(code, 0, msg=err)
+        for text in ("update", "Install RTK", "Graphify: dependency update skipped",
+                     "commit-and-document", "OMP skill environment", "rtk.ts", "review@team",
+                     "marketplace team", "context7", "local", "Add mslearn", "optional routing",
+                     "suggested", "not applied", "No changes applied"):
+            self.assertIn(text, out)
+        self.assertNotIn("Add suggested", out)
+        self.assertNotIn("LEARN_AUTH_FROM_ENV", out)
+        self.assertEqual([c["args"] for c in self.logged_commands() if c["tool"] == "pkg"],
+                         [["check", "RTK"], ["check", "Graphify"]])
+        for command in self.logged_commands():
+            self.assertIn(command["args"][0], ("check", "config"))
+            self.assertNotIn("set", command["args"])
+        for path, before in original.items():
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse(list(path.parent.glob("*.bak.*")))
+        self.assertFalse(self.env_target.exists())
+        self.assertFalse((self.root / "state").exists())
+
+    def test_plan_uses_example_in_memory_only_for_missing_default(self) -> None:
+        self.manifest_path.unlink()
+        code, out, err = self.run_cli(["plan", "--target", "RTK"])
+        self.assertEqual(code, 0, msg=err)
+        self.assertIn("stack.example.json", out)
+        self.assertIn("Install RTK", out)
+        self.assertFalse(self.manifest_path.exists())
+        self.assertFalse((self.root / "state").exists())
+
+        self.manifest_path = self.project / "missing.json"
+        code, _, err = self.run_cli(["plan"])
         self.assertEqual(code, 2)
-        self.assertIn("invalid choice", err)
+        self.assertIn("Manifest not found", err)
+        self.assertFalse(self.manifest_path.exists())
+
+    def test_plan_distinguishes_install_from_update_and_scopes_probes(self) -> None:
+        (self.home / "packages.json").write_text('{"RTK":"0.50.0"}', encoding="utf-8")
+        for mode, expected in (("apply", "already installed"), ("update", "Check/update RTK")):
+            with self.subTest(mode=mode):
+                code, out, err = self.run_cli(["plan", mode, "--target", "RTK"])
+                self.assertEqual(code, 0, msg=err)
+                self.assertIn(expected, out)
+                self.assertNotIn("Graphify", out)
+                self.assertNotIn("MCP:", out)
+                self.assertEqual([c["args"] for c in self.logged_commands()], [["check", "RTK"]])
+                self.clear_logged_commands()
+
+    def test_plan_counts_one_edit_for_shared_mcp_and_none_when_already_satisfied(self) -> None:
+        server = {"url": "https://example.test/shared", "timeout": 30}
+        self.manifest_data["mcp"]["servers"] = {"first": server, "second": server}
+        self.write_manifests(self.manifest_data)
+        for timeout, expected in ((5, "1 planned step"), (30, "0 planned steps")):
+            with self.subTest(timeout=timeout):
+                original = json.dumps({"mcpServers": {"local": {**server, "timeout": timeout}}})
+                self.mcp_target.write_text(original, encoding="utf-8")
+                code, out, err = self.run_cli(["plan", "--only", "mcp"])
+                self.assertEqual(code, 0, msg=err)
+                self.assertIn(expected, out)
+                self.assertIn("first", out)
+                self.assertIn("second", out)
+                self.assertIn("local", out)
+                if timeout == 5:
+                    self.assertIn("Update local", out)
+                    self.assertNotIn("[OK]", out)
+                self.assertEqual(self.mcp_target.read_text(encoding="utf-8"), original)
+
+    def test_plan_sync_reports_blocked_mcp_without_writing_or_probing_packages(self) -> None:
+        original = json.dumps({"mcpServers": {"mslearn": self.manifest_data["mcp"]["servers"]["mslearn"]},
+                               "disabledServers": ["mslearn"]})
+        self.mcp_target.write_text(original, encoding="utf-8")
+        code, out, _ = self.run_cli(["plan", "--only", "mcp"])
+        self.assertEqual(code, 1)
+        self.assertIn("DRIFT", out)
+        self.assertIn("mslearn", out)
+        self.assertIn("No changes applied", out)
+        self.assertNotIn("Add context7", out)
+        self.assertEqual(self.logged_commands(), [])
+        self.assertEqual(self.mcp_target.read_text(encoding="utf-8"), original)
+        self.assertFalse((self.root / "state").exists())
+
+    def test_apply_and_update_cannot_adopt_recommendations(self) -> None:
+        for command in ("apply", "update"):
+            code, _, error = self.run_cli([command, "--recommended"])
+            self.assertEqual(code, 2)
+            self.assertIn("--recommended", error)
         self.assertEqual(self.logged_commands(), [])
 
-    # 2. --only filtering on status, sync, install, update
+    # --only filtering on status, apply and update
     def test_status_only_checks_selected_sections_and_returns_scoped_exit_code(self) -> None:
         # Make MCP healthy while packages, skills, plugins, extensions are missing/unhealthy
         self.mcp_target.write_text(
@@ -356,7 +450,7 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertNotIn("Packages:", out)
 
     def test_sync_only_mcp_runs_only_mcp_without_skills_plugins_or_extensions(self) -> None:
-        code, out, err = self.run_cli(["sync", "--only", "mcp"])
+        code, out, err = self.run_cli(["apply", "--only", "mcp"])
         self.assertEqual(code, 0, msg=err)
         self.assertEqual(self.logged_commands(), [])
         written_mcp = json.loads(self.mcp_target.read_text(encoding="utf-8"))
@@ -376,7 +470,7 @@ class ScopedExecutionTests(unittest.TestCase):
         )
         self.write_manifests(self.manifest_data, example=example_with_extra)
 
-        code, out, err = self.run_cli(["install", "--only", "packages"])
+        code, out, err = self.run_cli(["apply", "--only", "packages"])
         self.assertEqual(code, 0, msg=err)
         self.assertNotIn("extra-recommended", out)
         tools = {entry["tool"] for entry in self.logged_commands()}
@@ -394,7 +488,7 @@ class ScopedExecutionTests(unittest.TestCase):
 
     # 3. --target matching across all supported identifier types
     def test_target_package_case_insensitive_runs_only_matched_package(self) -> None:
-        code, _, err = self.run_cli(["install", "--target", "rtk"])
+        code, _, err = self.run_cli(["apply", "--target", "rtk"])
         self.assertEqual(code, 0, msg=err)
         installed_pkgs = json.loads((self.home / "packages.json").read_text(encoding="utf-8"))
         self.assertEqual(set(installed_pkgs), {"RTK"})
@@ -415,7 +509,7 @@ class ScopedExecutionTests(unittest.TestCase):
         )
 
         # Target by GitHub repo shorthand mathwro/Skills (manifest has https://github.com/mathwro/Skills)
-        code, _, err = self.run_cli(["sync", "--target", "mathwro/Skills"])
+        code, _, err = self.run_cli(["apply", "--target", "mathwro/Skills"])
         self.assertEqual(code, 0, msg=err)
 
         # Verify ONLY mathwro/Skills ran, and DISABLE_TELEMETRY=1 was preserved!
@@ -435,7 +529,7 @@ class ScopedExecutionTests(unittest.TestCase):
 
         # Also verify targeting by explicit skill name "modern-web-guidance"
         self.clear_logged_commands()
-        code2, _, err2 = self.run_cli(["sync", "--target", "modern-web-guidance"])
+        code2, _, err2 = self.run_cli(["apply", "--target", "modern-web-guidance"])
         self.assertEqual(code2, 0, msg=err2)
         cmds2 = self.logged_commands()
         self.assertEqual(len(cmds2), 1)
@@ -468,7 +562,7 @@ class ScopedExecutionTests(unittest.TestCase):
         )
 
         # Scoped sync targeting context7 succeeds and preserves mslearn + unmanaged
-        code, _, err = self.run_cli(["sync", "--target", "context7"])
+        code, _, err = self.run_cli(["apply", "--target", "context7"])
         self.assertEqual(code, 0, msg=err)
         self.assertEqual(self.logged_commands(), [])
         after_scoped = json.loads(self.mcp_target.read_text(encoding="utf-8"))
@@ -476,12 +570,32 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertEqual(after_scoped["disabledServers"], ["mslearn"])
 
         # Full MCP sync still detects the disabled mslearn conflict
-        code_full, out_full, _ = self.run_cli(["sync", "--only", "mcp"])
+        code_full, out_full, _ = self.run_cli(["apply", "--only", "mcp"])
         self.assertEqual(code_full, 1)
         self.assertIn("mslearn", out_full)
 
+    def test_target_mcp_preserves_other_workspace_under_declared_name_or_alias(self) -> None:
+        command = {"type": "stdio", "command": "python3", "args": ["-m", "tools"]}
+        first = {**command, "cwd": "/workspace/first"}
+        second = {**command, "cwd": "/workspace/second", "timeout": 30}
+        self.manifest_data["mcp"]["servers"] = {"first": first, "second": second}
+        self.write_manifests(self.manifest_data)
+
+        for name, existing in (("second", {**second, "timeout": 5}), ("local-alias", second)):
+            with self.subTest(name=name):
+                original = json.dumps({"mcpServers": {name: existing}})
+                self.mcp_target.write_text(original, encoding="utf-8")
+                code, _, err = self.run_cli(["apply", "--target", "first", "--dry-run"])
+                self.assertEqual(code, 0, msg=err)
+                self.assertEqual(self.mcp_target.read_text(encoding="utf-8"), original)
+
+                code, _, err = self.run_cli(["apply", "--target", "first"])
+                self.assertEqual(code, 0, msg=err)
+                servers = json.loads(self.mcp_target.read_text(encoding="utf-8"))["mcpServers"]
+                self.assertEqual(servers, {"first": first, name: existing})
+
     def test_target_plugin_keeps_referenced_marketplace_and_skips_unrelated_plugins(self) -> None:
-        code, _, err = self.run_cli(["sync", "--target", "review@team"])
+        code, _, err = self.run_cli(["apply", "--target", "review@team"])
         self.assertEqual(code, 0, msg=err)
         cmds = self.logged_commands()
         # Marketplace 'team' added + plugin 'review@team' installed; 'other' and 'lint@other' untouched
@@ -495,7 +609,7 @@ class ScopedExecutionTests(unittest.TestCase):
 
     def test_target_extension_by_expanded_path_reconciles_only_that_extension(self) -> None:
         expanded_custom = str((self.home / ".pi" / "agent" / "extensions" / "custom.ts").resolve())
-        code, _, err = self.run_cli(["sync", "--target", expanded_custom])
+        code, _, err = self.run_cli(["apply", "--target", expanded_custom])
         self.assertEqual(code, 0, msg=err)
         global_cfg = json.loads((self.home / ".omp" / "global.json").read_text(encoding="utf-8"))
         self.assertEqual(global_cfg["extensions"], ["~/.pi/agent/extensions/custom.ts"])
@@ -503,9 +617,9 @@ class ScopedExecutionTests(unittest.TestCase):
     def test_unknown_or_out_of_scope_target_exits_two_without_mutations_or_state_writes(self) -> None:
         before_mcp = self.mcp_target.read_bytes()
         cases = [
-            ["install", "--target", "nonexistent-thing"],
-            ["sync", "--target", "RTK"],  # packages not active in sync
-            ["install", "--only", "mcp", "--target", "RTK"],  # RTK not in mcp section
+            ["apply", "--target", "nonexistent-thing"],
+            ["apply", "--only", "skills", "--target", "RTK"],
+            ["apply", "--only", "mcp", "--target", "RTK"],  # RTK not in mcp section
             ["status", "--only", "skills", "--target", "context7"],  # context7 not in skills
         ]
         for argv in cases:
@@ -546,21 +660,51 @@ class ScopedExecutionTests(unittest.TestCase):
         ]
         self.write_manifests(ambiguous_manifest)
 
-        code_pkg, _, err_pkg = self.run_cli(["install", "--target", "Rtk"])
+        code_pkg, _, err_pkg = self.run_cli(["apply", "--target", "Rtk"])
         self.assertEqual(code_pkg, 2)
         self.assertIn("Ambiguous target", err_pkg)
 
-        code_skill, _, err_skill = self.run_cli(["sync", "--target", "shared-skill"])
+        code_skill, _, err_skill = self.run_cli(["apply", "--target", "shared-skill"])
         self.assertEqual(code_skill, 2)
         self.assertIn("Ambiguous", err_skill)
         self.assertEqual(self.logged_commands(), [])
+
+    def test_cross_section_target_requires_only_before_running_any_target(self) -> None:
+        server = {"type": "http", "url": "https://example.test/rtk"}
+        self.manifest_data["mcp"]["servers"]["RTK"] = server
+        self.write_manifests(self.manifest_data)
+        before = self.mcp_target.read_bytes()
+        for command in ("apply", "update", "status"):
+            with self.subTest(command=command):
+                code, _, err = self.run_cli([command, "--target", "context7", "--target", "RTK"])
+                self.assertEqual(code, 2)
+                self.assertIn("Ambiguous target", err)
+                self.assertIn("packages", err)
+                self.assertIn("mcp", err)
+                self.assertEqual(self.logged_commands(), [])
+                self.assertEqual(self.mcp_target.read_bytes(), before)
+                self.assertFalse((self.root / "state").exists())
+
+        code, _, err = self.run_cli(["apply", "--only", "mcp", "--target", "RTK"])
+        self.assertEqual(code, 0, msg=err)
+        self.assertEqual(self.logged_commands(), [])
+        self.assertEqual(json.loads(self.mcp_target.read_text(encoding="utf-8"))["mcpServers"], {"RTK": server})
+
+    def test_sync_rejects_target_shared_by_skill_and_marketplace(self) -> None:
+        self.manifest_data["marketplaces"].append({"name": "commit-and-document", "source": "owner/team"})
+        self.write_manifests(self.manifest_data)
+        code, _, err = self.run_cli(["apply", "--target", "commit-and-document"])
+        self.assertEqual(code, 2)
+        self.assertIn("Ambiguous target", err)
+        self.assertEqual(self.logged_commands(), [])
+        self.assertFalse(self.env_target.exists())
 
     def test_scoped_reconcile_does_not_initialize_partial_recommendation_baselines(self) -> None:
         # Pre-seed a full baseline with both RTK & Graphify and both skills, or run from clean state:
         # When state dir is initially empty, a scoped sync --target context7 must NOT record
         # only context7 (or empty skills) as the baseline in recommended-skills.json / recommended-baseline.json
         # by deriving from the narrowed manifest!
-        code, _, err = self.run_cli(["sync", "--target", "context7"])
+        code, _, err = self.run_cli(["apply", "--target", "context7"])
         self.assertEqual(code, 0, msg=err)
         stored_skills = state.managed_recommendations(self.manifest_path)
         stored_baseline = state.managed_stack_baseline(self.manifest_path)
@@ -574,7 +718,7 @@ class ScopedExecutionTests(unittest.TestCase):
 
     def test_repeatable_targets_and_status_target_filtering(self) -> None:
         # Update targeting both a package and an MCP server
-        code, _, err = self.run_cli(["install", "--target", "RTK", "--target", "context7"])
+        code, _, err = self.run_cli(["apply", "--target", "RTK", "--target", "context7"])
         self.assertEqual(code, 0, msg=err)
         installed_pkgs = json.loads((self.home / "packages.json").read_text(encoding="utf-8"))
         self.assertEqual(set(installed_pkgs), {"RTK"})

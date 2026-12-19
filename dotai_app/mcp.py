@@ -113,14 +113,26 @@ def server_satisfies(found: dict[str, Any], required: dict[str, Any]) -> bool:
     return True
 
 
-def sync_mcp(manifest: dict[str, Any], runner: runtime.Runner) -> bool:
+def sync_mcp(
+    manifest: dict[str, Any], runner: runtime.Runner, unselected_servers: dict[str, Any] | None = None,
+) -> bool:
     target, mcp = desired_mcp(manifest)
     existing = load_mcp_config(target)
     servers = dict(existing.get("mcpServers", {}))
     discovered = discover_mcp_servers(target)
     changes = 0
+    planned: dict[str, str] | None = {} if runner.planning else None
     conflicts: list[str] = []
     used: set[tuple[Path, str, str]] = set()
+    if unselected_servers:
+        # Keep these slots available for healthy matches, but never repurpose them as writable aliases.
+        for alias, found, path, section, enabled in discovered:
+            if path != target or section != "mcpServers" or alias in mcp["servers"]:
+                continue
+            if alias in unselected_servers or (
+                enabled and any(server_satisfies(found, other) for other in unselected_servers.values())
+            ):
+                used.add((path, section, alias))
     for name, required in mcp["servers"].items():
         match = next(
             ((path, section, alias) for alias, found, path, section, enabled in discovered if enabled and server_satisfies(found, required)),
@@ -128,6 +140,13 @@ def sync_mcp(manifest: dict[str, Any], runner: runtime.Runner) -> bool:
         )
         if match is not None:
             used.add(match)
+            if planned is not None:
+                path, section, alias = match
+                if path == target and section == "mcpServers" and alias in planned:
+                    planned[alias] += f" (also serves {name})"
+                else:
+                    provider = f" via {alias}" if alias != name else ""
+                    runner.say(f"{terminal.badge('OK')} {name}{provider} in {path}")
             continue
         available = [
             entry for entry in discovered
@@ -167,6 +186,8 @@ def sync_mcp(manifest: dict[str, Any], runner: runtime.Runner) -> bool:
             used.add((target, "mcpServers", name))
             discovered.append((name, required, target, "mcpServers", True))
             changes += 1
+            if planned is not None:
+                planned[name] = f"Add {name}"
             continue
 
         used.add((target, "mcpServers", alias))
@@ -182,6 +203,8 @@ def sync_mcp(manifest: dict[str, Any], runner: runtime.Runner) -> bool:
                 updated[key] = value
         if updated != current:
             servers[alias] = updated
+            if planned is not None:
+                planned[alias] = f"Update {name}" if name == alias else f"Update {alias} for {name}"
             for index, (found_alias, _, path, section, _) in enumerate(discovered):
                 if path == target and section == "mcpServers" and found_alias == alias:
                     discovered[index] = (alias, updated, target, "mcpServers", True)
@@ -194,6 +217,12 @@ def sync_mcp(manifest: dict[str, Any], runner: runtime.Runner) -> bool:
         runner.failures.append(detail)
         runner.say(f"{terminal.badge('DRIFT')} {detail}")
         return False
+    if planned is not None:
+        if not mcp["servers"]:
+            runner.say(f"{terminal.badge('OK')} No managed servers")
+        for action in planned.values():
+            runner.plan_step(f"{action} in {target}")
+        return bool(planned)
     if changes == 0:
         runner.say(f"{terminal.badge('OK')} MCP: all managed servers are available through discovered provider configs")
         return False
