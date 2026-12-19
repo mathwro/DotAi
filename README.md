@@ -50,6 +50,8 @@ Run commands from the DotAi directory. In PowerShell, replace `./dotai.py` with 
 
 **Updating tools and adopting recommendations are separate.** Your first `apply` copies [the curated stack](stack.example.json) to a private, Git-ignored `stack.json` if it's missing. Pulling this repository never replaces your choices.
 
+The curated recipes install missing tools, but never retry a failed Scoop, Homebrew or Graphify upgrade as an install. If the manager says it doesn't own a detected tool, check how you installed it before retrying.
+
 To adopt changes after a `git pull`:
 
 ```sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Maintainer upstream drift checker for OMP routing catalog and Linux RTK release recipes."""
+"""Maintainer upstream drift checker for OMP routing and Linux package sources."""
 
 from __future__ import annotations
 
@@ -615,6 +615,57 @@ def check_rtk_release(
     }
 
 
+def _check_omp_bootstrap(timeout: int) -> None:
+    installer = fetch_bytes("https://omp.sh/install", timeout=timeout)
+    if not installer.startswith(b"#!/bin/sh\n"):
+        raise runtime.DotAiError("unexpected shell installer format at omp.sh/install")
+    mirror = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh"
+    if installer != fetch_bytes(mirror, timeout=timeout):
+        raise runtime.DotAiError("omp.sh/install differs from the upstream scripts/install.sh")
+
+    # Sample the stable Linux feed. The installer, not this availability check,
+    # authenticates the manifest and verifies the selected binary.
+    base = "https://build.stencil.so"
+    build = fetch_json(f"{base}/api/products/omp/latest/linux-x86_64?channel=stable", timeout=timeout)
+    version = build.get("version") if isinstance(build, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
+        raise runtime.DotAiError("invalid stable Linux build version")
+    url = f"{base}/web/omp/{version}/omp-build-manifest.txt"
+    manifest = fetch_bytes(url, timeout=timeout)
+    required = {b"product omp", b"channel stable", f"version {version}".encode()}
+    if len(manifest) > 65536 or not required.issubset(manifest.splitlines()):
+        raise runtime.DotAiError("unexpected stable release manifest")
+    if not re.search(rb"^file [0-9a-f]{64} [0-9]+ linux-x86_64 omp-linux-x64$", manifest, re.MULTILINE):
+        raise runtime.DotAiError("stable release manifest lacks the Linux x86_64 checksum")
+    if not 0 < len(fetch_bytes(f"{url}.sig", timeout=timeout)) <= 1024:
+        raise runtime.DotAiError("missing or oversized release manifest signature")
+
+
+def _check_uv_bootstrap(timeout: int) -> None:
+    release = fetch_json(
+        "https://api.github.com/repos/astral-sh/uv/releases/latest", timeout=timeout, accept_github_json=True
+    )
+    assets = release.get("assets") if isinstance(release, dict) else None
+    if isinstance(assets, list):
+        for asset in assets:
+            if isinstance(asset, dict) and asset.get("name") == "uv-installer.sh":
+                digest = asset.get("digest")
+                if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
+                    raise runtime.DotAiError("uv-installer.sh lacks a valid SHA-256 digest")
+                return
+    raise runtime.DotAiError("latest GitHub release is missing uv-installer.sh")
+
+
+def check_bootstrap_sources(timeout: int) -> dict[str, Any]:
+    errors = []
+    for name, check in (("OMP", _check_omp_bootstrap), ("uv", _check_uv_bootstrap)):
+        try:
+            check(timeout)
+        except runtime.DotAiError as exc:
+            errors.append(f"{name}: {exc}")
+    return {"status": "FAIL" if errors else "OK", "errors": errors}
+
+
 def _overall_status(statuses: list[str]) -> str:
     if "FAIL" in statuses:
         return "FAIL"
@@ -677,6 +728,15 @@ def render_human_report(report: dict[str, Any]) -> None:
                     digest = rtk_report["latestDigests"].get(target, "<missing>")
                     terminal.say(f"    {target}: {digest}")
 
+    if "bootstraps" in report:
+        terminal.say(terminal.heading("Linux Bootstrap Sources"))
+        errors = report["bootstraps"]["errors"]
+        for err in errors:
+            terminal.say(f"  {terminal.badge('FAIL')} {err}")
+        if not errors:
+            terminal.say(f"  {terminal.badge('OK')} OMP installer and signing assets available; uv installer digest present")
+
+
 def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> None:
     lines = [f"## Upstream Drift Check: `{report['status']}`", ""]
     routing_report = report.get("routing")
@@ -716,6 +776,12 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
                 lines.append(f"  - `{target}`: `{digest}`")
         lines.append("")
 
+    if "bootstraps" in report:
+        sources = report["bootstraps"]
+        lines.append(f"### Linux Bootstrap Sources (`{sources['status']}`)")
+        lines.extend(f"- **FAIL**: {err}" for err in sources["errors"])
+        lines.append("")
+
     try:
         with summary_path.open("a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
@@ -725,7 +791,7 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verify DotAi routing recommendations and Linux RTK release recipes against upstream."
+        description="Verify DotAi routing recommendations and Linux package sources against upstream."
     )
     parser.add_argument(
         "--check-routing",
@@ -736,6 +802,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--check-rtk",
         action="store_true",
         help="Check stack.example.json Linux RTK release recipe and SHA-256 digests against GitHub releases",
+    )
+    parser.add_argument(
+        "--check-bootstraps",
+        action="store_true",
+        help="Check upstream OMP and uv Linux bootstrap sources without running installers",
     )
     parser.add_argument(
         "--fail-on-outdated",
@@ -802,14 +873,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     terminal.configure_color("never" if args.json else args.color)
 
-    run_routing = args.check_routing or not (args.check_routing or args.check_rtk)
-    run_rtk = args.check_rtk or not (args.check_routing or args.check_rtk)
+    run_all = not (args.check_routing or args.check_rtk or args.check_bootstraps)
 
     report: dict[str, Any] = {}
     statuses: list[str] = []
 
     try:
-        if run_routing:
+        if run_all or args.check_routing:
             routing_result = check_routing_catalog(
                 args.routing,
                 models_file=args.omp_models_file,
@@ -819,7 +889,7 @@ def main(argv: list[str] | None = None) -> int:
             report["routing"] = routing_result
             statuses.append(routing_result["status"])
 
-        if run_rtk:
+        if run_all or args.check_rtk:
             rtk_result = check_rtk_release(
                 args.manifest,
                 pinned_release_file=args.rtk_pinned_release_file,
@@ -829,6 +899,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             report["rtk"] = rtk_result
             statuses.append(rtk_result["status"])
+
+        if run_all or args.check_bootstraps:
+            report["bootstraps"] = check_bootstrap_sources(args.timeout)
+            statuses.append(report["bootstraps"]["status"])
     except runtime.DotAiError as exc:
         if args.json:
             print(json.dumps({"status": "FAIL", "error": str(exc)}, indent=2))

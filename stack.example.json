@@ -42,8 +42,8 @@
         "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm nodejs npm; else sudo pacman -S --needed --noconfirm nodejs npm; fi"]
       },
       "update": {
-        "windows": ["scoop update nodejs-lts; if ($LASTEXITCODE -ne 0) { scoop install nodejs-lts }"],
-        "macos": ["brew upgrade node || brew install node"],
+        "windows": [["scoop", "update", "nodejs-lts"]],
+        "macos": [["brew", "upgrade", "node"]],
         "ubuntu": ["if [ \"$(id -u)\" -eq 0 ]; then apt-get install -y nodejs npm; else sudo apt-get install -y nodejs npm; fi"],
         "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm nodejs npm; else sudo pacman -S --needed --noconfirm nodejs npm; fi"]
       }
@@ -60,8 +60,8 @@
         ]]
       },
       "update": {
-        "windows": ["scoop update oh-my-pi; if ($LASTEXITCODE -ne 0) { scoop install oh-my-pi }"],
-        "macos": ["brew upgrade can1357/tap/omp || brew install can1357/tap/omp"],
+        "windows": [["scoop", "update", "oh-my-pi"]],
+        "macos": [["brew", "upgrade", "can1357/tap/omp"]],
         "linux": [["omp", "update"]]
       },
       "configure": {
@@ -78,8 +78,8 @@
         "linux": ["set -eu; case \"$(uname -m)\" in x86_64|amd64) target=x86_64-unknown-linux-musl;; arm64|aarch64) target=aarch64-unknown-linux-gnu;; *) printf \"Unsupported RTK architecture\\n\" >&2; exit 1;; esac; latest_url=$(curl -q --proto =https -fsSI -o /dev/null -w '%{url_effective}' -L https://github.com/rtk-ai/rtk/releases/latest); latest_tag=$(printf '%s\\n' \"$latest_url\" | sed -nE 's|^https://github\\.com/rtk-ai/rtk/releases/tag/(v?[0-9]+\\.[0-9]+\\.[0-9]+)$|\\1|p'); [ -n \"$latest_tag\" ] || { printf 'Unable to resolve latest RTK release\\n' >&2; exit 1; }; asset=\"rtk-${target}.tar.gz\"; tmp=$(mktemp -d); trap 'rm -rf \"$tmp\"' EXIT; curl -q --proto =https -fsSL \"https://github.com/rtk-ai/rtk/releases/download/${latest_tag}/checksums.txt\" -o \"$tmp/checksums.txt\"; digest=$(awk -v f=\"$asset\" '$2 == f || $2 == \"*\" f { print $1; exit }' \"$tmp/checksums.txt\"); [ -n \"$digest\" ] || { printf \"Missing checksum for %s\\n\" \"$asset\" >&2; exit 1; }; curl -q --proto =https -fsSL \"https://github.com/rtk-ai/rtk/releases/download/${latest_tag}/${asset}\" -o \"$tmp/rtk.tar.gz\"; printf '%s  %s\\n' \"$digest\" \"$tmp/rtk.tar.gz\" | sha256sum -c -; tar -xzf \"$tmp/rtk.tar.gz\" -C \"$tmp\" rtk; install_dir=${RTK_INSTALL_DIR:-$HOME/.local/bin}; mkdir -p \"$install_dir\"; install -m 755 \"$tmp/rtk\" \"$install_dir/rtk\""]
       },
       "update": {
-        "windows": ["scoop update rtk; if ($LASTEXITCODE -ne 0) { scoop install rtk }"],
-        "macos": ["brew upgrade rtk || brew install rtk"],
+        "windows": [["scoop", "update", "rtk"]],
+        "macos": [["brew", "upgrade", "rtk"]],
         "linux": ["set -eu; latest_url=$(curl -q --proto =https -fsSI -o /dev/null -w '%{url_effective}' -L https://github.com/rtk-ai/rtk/releases/latest); latest_tag=$(printf '%s\\n' \"$latest_url\" | sed -nE 's|^https://github\\.com/rtk-ai/rtk/releases/tag/(v?[0-9]+\\.[0-9]+\\.[0-9]+)$|\\1|p'); [ -n \"$latest_tag\" ] || { printf 'Unable to resolve latest RTK release\\n' >&2; exit 1; }; latest=${latest_tag#v}; current=$(rtk --version 2>/dev/null || true); current=${current#rtk }; if [ -n \"$current\" ] && [ \"$(printf '%s\\n' \"$latest\" \"$current\" | sort -V | sed -n '1p')\" = \"$latest\" ]; then printf 'RTK %s is already at least %s\\n' \"$current\" \"$latest\"; else case \"$(uname -m)\" in x86_64|amd64) target=x86_64-unknown-linux-musl;; arm64|aarch64) target=aarch64-unknown-linux-gnu;; *) printf \"Unsupported RTK architecture\\n\" >&2; exit 1;; esac; asset=\"rtk-${target}.tar.gz\"; tmp=$(mktemp -d); trap 'rm -rf \"$tmp\"' EXIT; curl -q --proto =https -fsSL \"https://github.com/rtk-ai/rtk/releases/download/${latest_tag}/checksums.txt\" -o \"$tmp/checksums.txt\"; digest=$(awk -v f=\"$asset\" '$2 == f || $2 == \"*\" f { print $1; exit }' \"$tmp/checksums.txt\"); [ -n \"$digest\" ] || { printf \"Missing checksum for %s\\n\" \"$asset\" >&2; exit 1; }; curl -q --proto =https -fsSL \"https://github.com/rtk-ai/rtk/releases/download/${latest_tag}/${asset}\" -o \"$tmp/rtk.tar.gz\"; printf '%s  %s\\n' \"$digest\" \"$tmp/rtk.tar.gz\" | sha256sum -c -; tar -xzf \"$tmp/rtk.tar.gz\" -C \"$tmp\" rtk; install_dir=${RTK_INSTALL_DIR:-$HOME/.local/bin}; mkdir -p \"$install_dir\"; install -m 755 \"$tmp/rtk\" \"$install_dir/rtk\"; fi"]
       },
       "configure": {
@@ -99,8 +99,8 @@
         ]]
       },
       "update": {
-        "windows": ["scoop update uv; if ($LASTEXITCODE -ne 0) { scoop install uv }"],
-        "macos": ["brew upgrade uv || brew install uv"],
+        "windows": [["scoop", "update", "uv"]],
+        "macos": [["brew", "upgrade", "uv"]],
         "linux": [["uv", "self", "update"]]
       }
     },
@@ -111,8 +111,7 @@
         "default": [["uv", "tool", "install", "--upgrade", "--python", "3.13", "graphifyy"]]
       },
       "update": {
-        "windows": ["uv tool upgrade --python 3.13 graphifyy; if ($LASTEXITCODE -ne 0) { uv tool install --upgrade --python 3.13 graphifyy }"],
-        "default": ["uv tool upgrade --python 3.13 graphifyy || uv tool install --upgrade --python 3.13 graphifyy"]
+        "default": [["uv", "tool", "upgrade", "--python", "3.13", "graphifyy"]]
       }
     }
   ],
