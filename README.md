@@ -9,7 +9,7 @@ You need Git and Python 3.10+ on your `PATH`. If [Homebrew](https://brew.sh/) on
 **macOS, Linux or WSL**
 
 ```sh
-git clone https://github.com/mathwro/DotAi.git
+git clone --branch stable https://github.com/mathwro/DotAi.git
 cd DotAi
 ./dotai.py plan
 ./dotai.py apply
@@ -19,7 +19,7 @@ cd DotAi
 **Windows PowerShell**
 
 ```powershell
-git clone https://github.com/mathwro/DotAi.git
+git clone --branch stable https://github.com/mathwro/DotAi.git
 cd DotAi
 python dotai.py plan
 python dotai.py apply
@@ -45,21 +45,15 @@ Run commands from the DotAi directory. In PowerShell, replace `./dotai.py` with 
 | Preview what my machine needs | `./dotai.py plan` |
 | Install or repair my declared setup | `./dotai.py apply` |
 | Check my setup | `./dotai.py status` |
-| Refresh existing tools and skills | `./dotai.py update` |
+| Review new releases and refresh my setup | `./dotai.py update` |
+| Refresh only my declared stack | `./dotai.py update --stack-only` |
 | See what's new in the curated stack | `./dotai.py recommendations` |
 
-**Updating tools and adopting recommendations are separate.** Your first `apply` copies [the curated stack](stack.example.json) to a private, Git-ignored `stack.json` if it's missing. Pulling this repository never replaces your choices.
+**For routine maintenance, run `./dotai.py update`.** In a terminal, DotAi offers a newer published release, lets you accept all, some or none of its curated changes, then refreshes your stack and checks the result. No `git pull` needed.
 
 The curated recipes install missing tools, but never retry a failed Scoop, Homebrew or Graphify upgrade as an install. If the manager says it doesn't own a detected tool, check how you installed it before retrying.
 
-To adopt changes after a `git pull`:
-
-```sh
-./dotai.py recommendations apply   # Review and accept all, some or none
-./dotai.py apply                   # Install your selections
-```
-
-Accepted skill removals also retire verified installed copies during review. Local edits and personal additions are preserved by default.
+Your first `apply` copies the curated stack to a private, Git-ignored `stack.json`. Local edits and personal additions are preserved by default. Accepted skill removals retire verified copies during review. See [release channels and update safeguards](docs/configuration.md#routine-maintenance) if you already have a `main` checkout.
 
 ## Go further
 

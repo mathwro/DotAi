@@ -1,13 +1,17 @@
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from dotai_app import runtime, self_update
+from dotai_app import releases, runtime, self_update
 
 
 class ReleaseCheckoutTests(unittest.TestCase):
@@ -41,7 +45,9 @@ class ReleaseCheckoutTests(unittest.TestCase):
         return subprocess.check_output(['git', *args], cwd=directory, stderr=subprocess.PIPE, text=True).strip()
 
     def publish(self, version):
-        (self.origin / 'dotai_app/releases.py').write_text(f'VERSION = "{version}"\n', encoding='utf-8')
+        path = self.origin / 'dotai_app/releases.py'
+        source = path.read_text(encoding='utf-8') if path.exists() else 'VERSION = ""\n'
+        path.write_text(re.sub(r'^VERSION = .*', f'VERSION = "{version}"', source, flags=re.M), encoding='utf-8')
         self.git(self.origin, 'add', '.')
         self.git(self.origin, 'commit', '-m', version)
         self.git(self.origin, 'tag', f'v{version}')
@@ -59,6 +65,37 @@ class ReleaseCheckoutTests(unittest.TestCase):
         self.git(self.repo, 'switch', 'main')
         self.git(self.repo, 'pull', '--ff-only')
         self.assertFalse(self_update.published_checkout('1.1.0'))
+
+    def test_accepted_release_restarts_with_original_manifest_and_options(self):
+        # The new entry point runs the real CLI with a non-interactive child.
+        source = Path(__file__).resolve().parents[1]
+        shutil.copyfile(source / 'dotai.py', self.origin / 'dotai.py')
+        shutil.copytree(source / 'dotai_app', self.origin / 'dotai_app', dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        data = {'version': 1, 'packages': [], 'skills': [], 'plugins': [], 'marketplaces': [],
+                'mcp': {'target': str(self.repo.parent / 'mcp.json'), 'servers': {}}}
+        (self.origin / 'stack.example.json').write_text(json.dumps(data), encoding='utf-8')
+        self.publish('1.1.0')
+        marker = self.repo.parent / 'updated'
+        data['packages'] = [{
+            'name': 'dependency', 'updateGroup': 'dependency',
+            'check': [sys.executable, '-c', 'print(\"1.0.0\")'],
+            'install': {'default': []},
+            'update': {'default': [[sys.executable, '-c', f'from pathlib import Path; Path({str(marker)!r}).touch()']]},
+        }]
+        custom = self.repo.parent / 'custom stack.json'
+        custom.write_text(json.dumps(data), encoding='utf-8')
+        with (
+            mock.patch.dict(os.environ, {'DOTAI_NO_UPDATE_CHECK': '', 'DOTAI_HOME': str(self.repo.parent),
+                                         'DOTAI_STATE_DIR': str(self.repo.parent / 'state')}),
+            mock.patch.object(releases, 'VERSION', '1.0.0'),
+            mock.patch.object(releases, 'latest_release_version', return_value='1.1.0'),
+            mock.patch('builtins.input', return_value='yes'),
+        ):
+            code = self_update.offer(custom, self.runner, ['--manifest', str(custom), 'update', '--include-dependencies'])
+        self.assertEqual(code, 0)
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.stack.read_text(), 'personal')
 
     def test_unpublished_tag_and_retargeted_tag_cannot_move_checkout(self):
         self.publish('1.1.0')

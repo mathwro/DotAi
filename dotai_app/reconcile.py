@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from . import health
 from . import manifest as manifests
 from . import mcp as mcp_config
 from . import omp as omp_config
@@ -26,6 +27,7 @@ def reconcile(
     active_sections: set[str] | None = None,
     preserve_skill_env: bool = False,
     unselected_mcp_servers: dict[str, Any] | None = None,
+    guided: bool = False,
 ) -> int:
     reporting = mode == "update" and not runner.dry_run
     if runner.manifest_path is None and manifest_path != manifests.DEFAULT_MANIFEST:
@@ -94,6 +96,18 @@ def reconcile(
         blocked = f"; blocked by {len(runner.failures)} issue{'s' if len(runner.failures) != 1 else ''}" if runner.failures else ""
         runner.say(f"\n{count} planned step{'s' if count != 1 else ''}{blocked}. No changes applied.")
         return 1 if runner.failures else 0
+    if guided and not runner.failures:
+        # Packages already verified their results; routing is a separate opt-in.
+        checks = {"mcp"}
+        if manifest["skills"]:
+            checks.add("skills")
+        if manifest["marketplaces"] or manifest["plugins"]:
+            checks.add("plugins")
+        if manifest.get("ompExtensions"):
+            checks.add("extensions")
+        runner.say(terminal.heading("\nChecking integrations:"))
+        if not health.print_status(manifest, runner, sections=checks, manifest_path=manifest_path):
+            runner.failures.append("Some integrations need attention. Review the checks above before retrying.")
     app_state.save_state(manifest_path, runner, mode, scoped=active_sections is not None)
     if reporting and runner.update_results:
         runner.say(terminal.heading("\nUpdate summary:"))

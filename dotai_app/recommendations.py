@@ -395,7 +395,7 @@ def _change_label(change: dict[str, Any]) -> str:
         return f"skill source {item_id} ({selections})"
     if section == "mcpServers":
         server = change["after"] if change["after"] is not None else change["before"]
-        transport = server.get("type", "stdio") if isinstance(server, dict) else "stdio"
+        transport = server.get("type", "http" if "url" in server else "stdio")
         return f"MCP server {item_id} ({transport})"
     return f"OMP extension {item_id}"
 
@@ -432,6 +432,8 @@ def review_recommended_stack(
     manifest_path: Path,
     runner: runtime.Runner,
     enforce: bool = False,
+    *,
+    during_update: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
     baseline, changes, conflicts = recommended_stack_plan(manifest, manifest_path, enforce)
     stack_only = {
@@ -453,8 +455,12 @@ def review_recommended_stack(
         terminal.say(f"{terminal.badge('RUN')} Dry run: no manifest or baseline changes applied.")
     else:
         try:
+            if any(change["section"] == "skills" and change["before"] for change in changes):
+                runner.say("Accepting skill removals retires verified installed copies immediately.")
             answer = input("Apply [a]ll, review [e]ach, or [n]one? ").strip().lower()
         except (EOFError, KeyboardInterrupt):
+            if during_update:
+                raise
             answer = ""
         if answer in {"a", "all"}:
             selected = changes
@@ -470,12 +476,16 @@ def review_recommended_stack(
                 try:
                     reply = input(terminal.redact(f"Apply {change['kind']} for {prompt_target}? [y/N] "))
                 except (EOFError, KeyboardInterrupt):
+                    if during_update:
+                        raise
                     reply = ""
                 if reply.strip().lower() in {"y", "yes"}:
                     selected.append(change)
         else:
             selected = []
 
+    if during_update:
+        runner.update_results.append(f"Recommendations: {len(selected)} adopted, {len(changes) - len(selected)} declined")
     if not selected:
         terminal.say(f"{terminal.badge('OK')} No recommended baseline changes applied.")
         return manifest, baseline["skills"], stack_only

@@ -34,13 +34,13 @@ DotAi reads `$XDG_STATE_HOME/skills/.skill-lock.json` when `XDG_STATE_HOME` is s
 
 Public GitHub repository-root spellings such as `owner/repo`, `github:owner/repo`, and `https://github.com/owner/repo` (with an optional `.git` suffix or trailing slash on the URL) are treated as equivalent. Different repositories, hosts, refs, and subpaths are not collapsed together. Refresh avoidance is conservative: non-GitHub sources, ref/subpath selections, missing or invalid hashes, changed content or modes, and copies whose original tree cannot be reconstructed are reconciled rather than attributed to the wrong source. Such sources may be fetched again on each run.
 
-`./dotai.py update` refreshes every declared skill source from its configured repository/ref, even when installed files match the local lock. It reuses the selected skills and configured agent from your manifest rather than updating every skill in the global lock; it does not adopt new manifest recommendations. Refreshing replaces the selected installed copies, including local edits. Use `./dotai.py apply --only skills --update-skills` for the same skill refresh without package updates; `./dotai.py apply --force` refreshes them too. After adopting recommendations, use `apply --only skills --update-skills` to refresh even verified copies. Preview with `./dotai.py update --dry-run`, then restart OMP after applying updates to load the refreshed skills.
+`./dotai.py update` refreshes every declared skill source from its configured repository/ref, even when installed files match the local lock. It uses the skills and agent from your manifest after any approved recommendations, not every skill in the global lock. Refreshing replaces installed copies, including local edits. Use `./dotai.py update --only skills` to skip package updates and recommendation review. Preview with `./dotai.py update --dry-run`, then restart OMP to load refreshed skills.
 
 Sources without named `checkSkills` cannot be confirmed installed and are still reconciled on each run. Naming the expected skills enables source and content verification; it does not override missing or ambiguous ownership evidence.
 
 ## Adopt curated recommendations
 
-`stack.example.json` contains the maintainer's selections. After pulling repository updates, compare them with your own manifest:
+`stack.example.json` contains the maintainer's selections. Interactive `update` offers [published recommendations](configuration.md#routine-maintenance) before refreshing your stack. To compare the current checkout with your manifest and install selections separately:
 
 ```sh
 ./dotai.py recommendations
@@ -193,7 +193,7 @@ New manifests include GitHub CLI. Existing installations can select it with `./d
 
 On Ubuntu and Ubuntu-based WSL, installation and updates use the [GitHub CLI APT repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md). DotAi verifies the public keyring bundled with this checkout before changing `/etc/apt/keyrings/githubcli-archive-keyring.gpg` or `/etc/apt/sources.list.d/github-cli.list`. It then refreshes APT metadata and installs or upgrades `gh`, including when the existing binary came from the distribution. Other sources are not changed.
 
-If your manifest still downloads the keyring, adopt the recipe with `./dotai.py recommendations apply` first. After a [reviewed key rotation](development.md#github-cli-apt-keyring), pull the repository and run `./dotai.py update --target "GitHub CLI"` to refresh the system keyring. A normal `apply` skips already installed tools.
+After a [reviewed key rotation](development.md#github-cli-apt-keyring), run `./dotai.py update` and accept the release and any GitHub CLI recipe changes. If you already have the new release and recipe, `./dotai.py update --target "GitHub CLI"` refreshes just that tool and its system keyring. A normal `apply` skips already installed tools.
 
 Windows uses Scoop and macOS uses Homebrew. Updates propagate package-manager failures rather than falling back to an installation that could hide the failure. Arch uses `pacman -S --needed` against the existing package database; keep normal full-system updates under your own control.
 

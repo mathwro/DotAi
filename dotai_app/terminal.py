@@ -249,7 +249,7 @@ def describe_mcp_changes(before: dict[str, dict[str, Any]], after: dict[str, dic
             continue
         action = "Add" if previous is None else "Remove" if current is None else "Update"
         active = current if current is not None else previous
-        transport = active.get("type", "stdio") if active is not None else "stdio"
+        transport = active.get("type", "http" if "url" in active else "stdio")
         rows.append(f"  {action} MCP server {name} ({transport})")
         if previous is not None and current is not None:
             fields = sorted(key for key in previous.keys() | current.keys() if previous.get(key) != current.get(key))

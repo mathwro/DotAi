@@ -33,11 +33,25 @@ Run `./dotai.py plan` to preview `apply` (initial setup or repair). Use `plan up
 | `update --recommended` | `recommendations apply`, then `update` |
 | `sync --recommended-skills` | `recommendations apply --only skills`, then `apply --only skills` |
 
-`apply` installs missing tools, addresses minimum versions and runs declared configuration steps. `update` also checks for new versions. Neither adopts repository changes. Use `recommendations` to preview them without a prompt.
+`apply` installs missing tools, addresses minimum versions and runs declared configuration steps. `update` also checks for new versions. A preview uses your current manifest; it cannot predict future release or recommendation choices. Use `recommendations` to preview the local checkout's recommendations without a prompt.
 
 Each `[RUN]` is one proposed command, extension registration batch, skill environment change or MCP server edit. The count excludes optional recommendations and routing. A check or refresh may find nothing new. An unscoped plan shows routing health separately; routing is never applied by these commands. A blocked MCP configuration prevents all writes to that file.
 
 `plan` does not initialize a manifest, save state, perform a DotAi release check or run installation commands. It runs the manifest's package checks and reads relevant OMP settings, so use trusted manifests with read-only checks. An explicitly selected missing custom manifest is an error. Exit `0` means the preview completed, even with pending steps; `1` means reconciliation found a blocker, and `2` means invalid input. Use `status` to check current health.
+
+## Routine maintenance
+
+Run `./dotai.py update` (`python dotai.py update` in PowerShell). When both input and output are terminals, a full update:
+
+1. Checks for a published DotAi release unless `DOTAI_NO_UPDATE_CHECK=1`. If you accept, DotAi fast-forwards to the exact release and restarts the same command. Declining or being offline leaves you on your current version.
+2. Offers recommendations from your checked-out release. Review all, each or none. Adoption backs up `stack.json` and preserves local differences. Accepted skill retirements take effect immediately. Cancelling review stops before stack updates; an already completed DotAi upgrade stays installed.
+3. Refreshes the resulting stack and checks integrations. Installed dependencies are skipped unless you add `--include-dependencies`. OMP routing remains separate.
+
+Use `update --stack-only` to skip both offers. Scoped updates (`--only` or `--target`), non-interactive runs and `update --dry-run` skip them too. `plan update` remains a local preview.
+
+**Release channel.** New installations clone `stable`, which advances only after publication. Existing clean `main` checkouts can also fast-forward to a later release without switching branches. Once `stable` is available, users on an older CLI can run `git fetch origin --tags` and `git switch stable` from a clean official clone to opt in. Keep `main` for development if you want unreleased changes. Explicit `recommendations` commands, first-use initialization and previews use the files in your checkout.
+
+Self-update requires a clean `stable` or `main` checkout with the official GitHub origin. DotAi does not stash, reset, change branches or merge divergent history. A failed accepted upgrade stops the run; resolve the Git issue or use `update --stack-only`. Guided review requires the current commit to match its release tag and be part of the locally fetched `origin/stable` history. A modified checkout, source archive or development branch can still refresh its declared stack.
 
 ## Configuration safety
 

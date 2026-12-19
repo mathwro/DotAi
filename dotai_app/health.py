@@ -96,7 +96,7 @@ def print_status(
         runner.say(terminal.heading("Packages:"))
         for package in manifest["packages"]:
             healthy &= _print_package(package, runner, path)
-    if sections is None or "skills" in sections:
+    if (sections is None and manifest["skills"]) or (sections is not None and "skills" in sections):
         runner.say(terminal.heading("Skills:"))
         for skill in manifest["skills"]:
             installed, detail = skill_manager.skill_status(skill)

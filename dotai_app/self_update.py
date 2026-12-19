@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import sys
 
-from . import runtime, terminal
+from . import releases, runtime, terminal
 
 
 OFFICIAL_ORIGINS = {
@@ -50,6 +51,38 @@ def published_checkout(version: str) -> bool:
     except runtime.DotAiError:
         return False
     return True
+
+
+def offer(manifest_path: Path, runner: runtime.Runner, argv: list[str]) -> int | None:
+    """Return the restarted CLI's exit code, or None to keep running this version."""
+    previous = os.environ.pop('DOTAI_UPDATED_FROM', '')
+    runner.env.pop('DOTAI_UPDATED_FROM', None)
+    if releases.VERSION_PATTERN.fullmatch(previous):
+        runner.update_results.append(f'DotAi: {previous} -> {releases.VERSION}')
+        return None
+    if not releases.check_enabled():
+        return None
+    version = releases.latest_release_version()
+    if not version:
+        runner.say(f"{terminal.badge('UNVERIFIED')} Could not check for a DotAi release. Continuing locally.")
+        return None
+    if not releases.is_newer(version):
+        return None
+    runner.say(f"{terminal.badge('UPDATE')} DotAi {releases.VERSION} -> {version}")
+    runner.say(f'  https://github.com/mathwro/DotAi/releases/tag/v{version}')
+    try:
+        _check_checkout()
+    except runtime.DotAiError as exc:
+        runner.say(f"{terminal.badge('INACTIVE')} Skipping self-update. {exc}")
+        return None
+    if input('Update DotAi and restart this command? [y/N] ').strip().lower() not in {'y', 'yes'}:
+        return None
+    advance(version, manifest_path, runner)
+    runner.say(f"{terminal.badge('OK')} Updated DotAi to {version}. Restarting update.")
+    return subprocess.run(
+        [sys.executable, str(runtime.ROOT / 'dotai.py'), *argv],
+        env={**os.environ, 'DOTAI_UPDATED_FROM': releases.VERSION},
+    ).returncode
 
 
 def advance(version: str, manifest_path: Path, runner: runtime.Runner) -> None:
