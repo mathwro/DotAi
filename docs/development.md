@@ -109,6 +109,14 @@ Routing behavior tests use the shared synthetic catalog in `tests/test_dotai.py`
 
 Release-notice tests use explicit synthetic current and available versions, including numeric ordering, equal/older releases, and network failures. Keep these behavioral fixtures independent of `dotai_app/releases.py`'s release version and exact notice wording; verify a release's real version with `./dotai.py version` before tagging it.
 
+### Publishing a release
+
+From **Actions → Prepare release → Run workflow**, select `main` and **patch** for fixes or recommendation updates, **minor** for new functionality or pre-1.0 breaking changes, or **major** for a major milestone or stable breaking change. Include migration instructions for changed commands. Prepare only one release at a time; keep other changes off `main` until it merges so the notes cover the release.
+
+The workflow increments `VERSION` in `dotai_app/releases.py` and drafts `RELEASE_NOTES.md` from first-parent history since the latest published tag. If Actions cannot create PRs, use the comparison link in the run summary. Edit the **file on the release branch**, not just the PR description: correct the suggested categories, remove internal changes and explain what existing users need to do. Approve CI runs if GitHub prompts you.
+
+Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit or squash. After the merged commit passes the test matrix and coverage job, **Tests** tags that exact commit and publishes the reviewed notes. Ordinary pushes do not publish. If publication fails, resolve the reported problem and rerun the failed job; it can reuse a matching tag but never moves one.
+
 ### Upstream drift check
 
 The scheduled check covers the upstream Oh My Pi model catalog, the Linux `RTK` release recipe and Linux bootstrap sources. Run `--check-bootstraps` alone to compare `omp.sh/install` with its repository copy, sample the stable Linux x86_64 manifest and signature for availability, and check that the latest uv release lists `uv-installer.sh` with a SHA-256 digest. These checks do not read local recipes, execute installers, authenticate signatures or flag routine version changes.

@@ -1,0 +1,47 @@
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment
+        type: choice
+        options: [patch, minor, major]
+        required: true
+      migration:
+        description: Breaking changes and migration instructions (optional)
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency: prepare-release
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Prepare review branch and pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+          MIGRATION: ${{ inputs.migration }}
+        run: |
+          tag=$(python3 scripts/release.py prepare "$BUMP")
+          branch="release/$tag"
+          git switch -c "$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add dotai_app/releases.py RELEASE_NOTES.md
+          git commit -m "chore: release $tag"
+          git push origin "HEAD:refs/heads/$branch"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+          echo "[Open the $tag release PR manually]($url) if automatic creation is disabled." >> "$GITHUB_STEP_SUMMARY"
+          if ! gh pr create --base main --head "$branch" --title "Release $tag" --body 'Review and edit RELEASE_NOTES.md on this branch before merging. Successful main CI publishes the merged notes and tag.'; then
+            echo "::warning::Branch prepared. Open the release PR at $url"
+          fi
