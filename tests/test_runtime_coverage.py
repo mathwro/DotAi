@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -750,12 +751,85 @@ class RuntimeCoverageTests(unittest.TestCase):
             macos_runner = runtime.Runner("macos")
         self.assertEqual(macos_runner.env["PATH"].split(os.pathsep)[0], str(custom_brew / "bin"))
 
-    def test_scoop_bootstrap_script_traps_iex_break_and_propagates_lastexitcode(self) -> None:
-        install_script = packages._PREREQUISITE_MANAGERS["windows"]["install"]
-        self.assertIn("do {", install_script)
-        self.assertIn("while ($false)", install_script)
-        self.assertIn("$LASTEXITCODE", install_script)
-        self.assertIn("exit $LASTEXITCODE", install_script)
+    @unittest.skipUnless(shutil.which("pwsh") or os.name == "nt", "requires PowerShell")
+    def test_scoop_bootstrap_requires_complete_download_and_leaves_policy_alone(self) -> None:
+        argv = runtime.Runner("windows").argv(packages._PREREQUISITE_MANAGERS["windows"]["install"])
+        argv[0] = shutil.which("pwsh") or "powershell.exe"
+        stubs = """
+            function Set-ExecutionPolicy { 'changed' > policy }
+            function Invoke-RestMethod { throw 'Unexpected network request' }
+            function Invoke-WebRequest {
+                [CmdletBinding()] param($Uri, [switch]$UseBasicParsing)
+                $size = $env:BODY.Length
+                if ($env:CASE -eq 'error') { Write-Error 'transfer failed' }
+                [pscustomobject]@{
+                    StatusCode = if ($env:CASE -eq 'partial') { 206 } else { 200 }
+                    Content = $env:BODY
+                    RawContentLength = $size
+                    Headers = @{'Content-Length' = $size + [int]($env:CASE -eq 'short')}
+                }
+            }
+        """
+        argv[-1] = stubs + argv[-1]
+        for case in ("error", "partial", "short", "empty", "break", "success"):
+            with self.subTest(case=case):
+                (self.home / "marker").unlink(missing_ok=True)
+                body = "'installed' > marker"
+                if case == "empty":
+                    body = " "
+                elif case == "break":
+                    body = "$global:LASTEXITCODE = 17; break"
+                result = subprocess.run(
+                    argv, cwd=self.home, env=dict(os.environ, CASE=case, BODY=body),
+                    capture_output=True, stdin=subprocess.DEVNULL,
+                )
+                self.assertEqual((self.home / "marker").exists(), case == "success")
+                self.assertFalse((self.home / "policy").exists())
+                if case == "break":
+                    self.assertEqual(result.returncode, 17)
+                else:
+                    self.assertEqual(result.returncode == 0, case == "success", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "requires sh and bash")
+    def test_brew_bootstrap_checks_download_before_running_and_preserves_stdin(self) -> None:
+        curl = self.home / "curl"
+        curl.write_text(
+            '#!/bin/sh\nprintf "%s" "$BODY"\n'
+            'case "$*" in *http_code*) printf "%s" "$STATUS";; esac\nexit "$CODE"\n',
+            encoding="utf-8",
+        )
+        curl.chmod(0o755)
+        argv = runtime.Runner("macos").argv(packages._PREREQUISITE_MANAGERS["macos"]["install"])
+        script = 'read -r answer; echo "$answer" > marker'
+        for body, status, code in ((script, 200, 18), (script, 206, 0), (" ", 200, 0), (script + "; if", 200, 0), (script, 200, 0)):
+            with self.subTest(body=body, status=status, code=code):
+                marker = self.home / "marker"
+                marker.unlink(missing_ok=True)
+                result = subprocess.run(
+                    argv, cwd=self.home, input=b"confirmed\n", capture_output=True,
+                    env=dict(os.environ, PATH=str(self.home), BODY=body, STATUS=str(status), CODE=str(code)),
+                )
+                if (body, status, code) == (script, 200, 0):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(marker.read_text(), "confirmed\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(marker.exists())
+
+    def test_blocked_scoop_shim_does_not_trigger_reinstallation(self) -> None:
+        runner = runtime.Runner("windows")
+        runner.env["PATH"] = str(self.home)
+        shim = self.home / ("scoop.cmd" if os.name == "nt" else "scoop")
+        shim.write_text("@exit /b 1\n" if os.name == "nt" else "#!/bin/sh\nexit 1\n", encoding="utf-8")
+        shim.chmod(0o755)
+        with (
+            mock.patch.object(sys.stdin, "isatty", return_value=True),
+            mock.patch("builtins.input", return_value="n") as prompt,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertFalse(packages._ensure_prerequisite_manager(runner, packages._PREREQUISITE_MANAGERS["windows"]))
+        prompt.assert_not_called()
+        self.assertIn("execution policy", runner.failures[0])
 
     def test_steps_use_command_matches_invocations_and_ignores_argument_mentions(self) -> None:
         self.assertTrue(packages._steps_use_command([["scoop", "install", "gh"]], "scoop"))

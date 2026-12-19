@@ -21,19 +21,30 @@ _PREREQUISITE_MANAGERS: dict[str, dict[str, Any]] = {
         "binary": "scoop",
         "check": ["scoop", "--version"],
         "install": (
-            "try { Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force -ErrorAction Stop } catch {}; "
+            "$response = Invoke-WebRequest -UseBasicParsing -Uri https://get.scoop.sh -ErrorAction Stop; "
+            "$length = $response.Headers['Content-Length']; "
+            "if ($response.StatusCode -ne 200 -or "
+            '($null -ne $length -and "$length" -ne $response.RawContentLength) -or '
+            "[string]::IsNullOrWhiteSpace($response.Content)) { throw 'Incomplete Scoop download' }; "
             "$Global:LASTEXITCODE = 0; "
-            "do { Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression } while ($false); "
+            "do { Invoke-Expression -Command $response.Content -ErrorAction Stop } while ($false); "
             "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
         ),
         "interactive": False,
         "manual": "Install Scoop from https://scoop.sh/ and retry.",
+        "blocked": "Run scoop --version and check whether your PowerShell execution policy permits Scoop.",
     },
     "macos": {
         "name": "Homebrew",
         "binary": "brew",
         "check": ["brew", "--version"],
-        "install": '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
+        "install": (
+            "response=$(curl -q -fsSL --proto '=https' -w '%{http_code}' "
+            "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) || exit $?; "
+            'case "$response" in *[![:space:]]*200) ;; '
+            '*) echo "Incomplete Homebrew download" >&2; exit 1 ;; esac; '
+            'installer=${response%200}; /bin/bash -n -c "$installer" && /bin/bash -c "$installer"'
+        ),
         "interactive": True,
         "manual": "Install Homebrew from https://brew.sh/ and retry.",
     },
@@ -61,6 +72,11 @@ def _ensure_prerequisite_manager(runner: runtime.Runner, manager: dict[str, Any]
     name = manager["name"]
     if runner.succeeds(manager["check"]):
         return True
+    if "blocked" in manager and runner.argv(manager["check"])[0] != manager["binary"]:
+        detail = f"{name} was found but could not run. {manager['blocked']}"
+        runner.failures.append(detail)
+        runner.say(f"{terminal.badge('FAIL')} {detail}")
+        return False
     if runner.dry_run:
         runner.run(manager["install"], f"Install {name}", interactive=manager["interactive"])
         return True
@@ -82,7 +98,7 @@ def _ensure_prerequisite_manager(runner: runtime.Runner, manager: dict[str, Any]
     if result is None or result.returncode != 0:
         return False
     if not runner.succeeds(manager["check"]):
-        detail = f"{name}: verification failed after installation ({manager['manual']})"
+        detail = f"{name}: verification failed after installation ({manager.get('blocked', manager['manual'])})"
         runner.failures.append(detail)
         runner.say(f"{terminal.badge('FAIL')} {detail}")
         return False
