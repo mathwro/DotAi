@@ -191,7 +191,9 @@ Add `--uninstall` on skills, MCP servers, plugins, or marketplaces to clean up t
 
 New manifests include GitHub CLI. Existing installations can select it with `./dotai.py recommendations apply`, then run `./dotai.py apply --target "GitHub CLI"`.
 
-The [official Ubuntu installation method](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) is adapted to use the already-declared `curl`, work as root without `sudo`, and clean up temporary downloads. Installation and updates provision `/etc/apt/keyrings/githubcli-archive-keyring.gpg` and `/etc/apt/sources.list.d/github-cli.list` before refreshing apt metadata and installing `gh`. A failed download stops before replacing those files. Updates establish the official repository even for an existing distribution-provided `gh`. Other apt sources are not changed.
+On Ubuntu and Ubuntu-based WSL, installation and updates use the [GitHub CLI APT repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md). DotAi verifies the public keyring bundled with this checkout before changing `/etc/apt/keyrings/githubcli-archive-keyring.gpg` or `/etc/apt/sources.list.d/github-cli.list`. It then refreshes APT metadata and installs or upgrades `gh`, including when the existing binary came from the distribution. Other sources are not changed.
+
+If your manifest still downloads the keyring, adopt the recipe with `./dotai.py recommendations apply` first. After a [reviewed key rotation](development.md#github-cli-apt-keyring), pull the repository and run `./dotai.py update --target "GitHub CLI"` to refresh the system keyring. A normal `apply` skips already installed tools.
 
 Windows uses Scoop and macOS uses Homebrew. Updates propagate package-manager failures rather than falling back to an installation that could hide the failure. Arch uses `pacman -S --needed` against the existing package database; keep normal full-system updates under your own control.
 

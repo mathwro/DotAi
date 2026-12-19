@@ -12,6 +12,7 @@ stack.json           Ignored, user-owned stack configuration
 stack.schema.json    JSON Schema for stack manifests
 routing-recommendations.json  Tracked provider/model routing recommendations
 scripts/             Maintainer verification utilities (not part of the installed runtime)
+installers/          Installation recipes and public trust material used by the baseline
 docs/                User and contributor documentation
 tests/               Behavioral test suite
 AGENTS.md             Repository guidance for coding agents
@@ -119,6 +120,14 @@ rtk python3 scripts/check_upstream.py --json
 ```
 
 The script keeps maintainer verification outside `dotai_app/`, reuses `dotai_app.routing` and `dotai_app.manifest` validation, and honors `GITHUB_TOKEN` or `GH_TOKEN` when calling the GitHub API. Missing static catalog models, roles left with zero valid models, `install.linux`/`update.linux` inconsistencies, missing upstream Linux assets or `checksums.txt` entries, or SHA-256 mismatches exit `1` (`FAIL`). For manifests that pin a specific RTK release tag, newer upstream RTK releases print a `[DRIFT]` notice with the new `x86_64` and `aarch64` digests and exit `0` unless `--fail-on-outdated` is passed. `.github/workflows/upstream-drift.yml` runs `python scripts/check_upstream.py --fail-on-outdated` weekly (`0 7 * * 1`) and via `workflow_dispatch`, publishing a step summary when `GITHUB_STEP_SUMMARY` is set.
+
+### GitHub CLI APT keyring
+
+`rtk python3 scripts/check_gh_keyring.py` compares the bundled public keyring with GitHub CLI's published file. When the bytes differ, the check requires GnuPG and compares the SHA-256 and **all** primary fingerprints against the [Linux installation guide](https://github.com/cli/cli/blob/trunk/docs/install_linux.md). A mismatch blocks the proposal. Use `--prepare` to write the verified candidate and checksum to a local review branch.
+
+The **GitHub CLI APT keyring** workflow checks weekly and on manual dispatch from the default branch. It opens or updates one draft PR for a verified change, never approves or merges. The repository must allow GitHub Actions to create pull requests for that step. If the keyring changes but verification or PR creation fails, the workflow opens a maintainer issue unless one is already open. An unavailable download fails the check without reporting a rotation. The repository owner is assigned by default; set the `KEYRING_MAINTAINER` Actions variable to a collaborator's username to override it.
+
+Before merging, confirm the changed fingerprints against a separate [maintainer announcement](https://github.com/cli/cli/issues/13118), including any overlap between old and new keys. A matching download and guide alone are not authorization. Run `rtk python3 -m unittest discover -s tests -p test_gh_keyring.py` and the `GithubCliRecipeTests` installer fixtures. Close any outstanding alert after review.
 
 ## Behavioral fixtures and CLI smoke checks
 
