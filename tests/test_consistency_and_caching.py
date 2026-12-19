@@ -349,7 +349,7 @@ class ConsistencyAndCachingTests(unittest.TestCase):
             mock.patch("urllib.request.urlopen", return_value=response_v2),
             contextlib.redirect_stdout(io.StringIO()) as dry_out,
         ):
-            self.assertEqual(cli.main(["--manifest", str(self.path), "sync", "--dry-run"]), 0)
+            self.assertEqual(cli.main(["--manifest", str(self.path), "apply", "--dry-run"]), 0)
         self.assertIn("2.1.0", dry_out.getvalue())
         self.assertFalse(dry_state.exists())
 

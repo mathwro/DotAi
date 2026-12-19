@@ -204,11 +204,11 @@ class OmpHealthCoverageTests(unittest.TestCase):
         self.write_json(self.user_plugins, {"plugins": {"private@private": {"revision": 9}}})
         self.write_json(self.project_plugins, {"plugins": {"local@private": {"revision": 8}}})
 
-    def test_install_and_sync_preserve_registrations_and_plugin_scope(self) -> None:
-        for mode in ("install", "sync"):
-            with self.subTest(mode=mode):
+    def test_full_and_scoped_apply_preserve_registrations_and_plugin_scope(self) -> None:
+        for scope in ((), ("--only", "plugins")):
+            with self.subTest(scope=scope):
                 self.declare_plugins()
-                result = self.run_cli(mode)
+                result = self.run_cli("apply", *scope)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.read_json(self.marketplace_path), {"marketplaces": {
                     "private": {"source": "other/private", "revision": 9},
@@ -224,7 +224,7 @@ class OmpHealthCoverageTests(unittest.TestCase):
 
     def test_update_refreshes_existing_records_without_reinstalling(self) -> None:
         self.declare_plugins()
-        installed = self.run_cli("install")
+        installed = self.run_cli("apply")
         self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
         updated = self.run_cli("update")
         self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
@@ -242,32 +242,32 @@ class OmpHealthCoverageTests(unittest.TestCase):
 
     def test_dry_run_leaves_registries_extensions_and_success_state_unchanged(self) -> None:
         self.declare_plugins()
-        installed = self.run_cli("install")
+        installed = self.run_cli("apply")
         self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
         self.manifest["ompExtensions"] = ["~/preview.ts"]
         self.write_json(self.config_path, {"extensions": ["~/private.ts"], "sets": 0})
         paths = (self.marketplace_path, self.user_plugins, self.project_plugins,
                  self.config_path, Path(os.environ["DOTAI_STATE_DIR"]) / "state.json")
         before = {path: path.read_bytes() for path in paths}
-        for mode in ("install", "sync", "update"):
-            with self.subTest(mode=mode):
-                result = self.run_cli(mode, "--dry-run")
+        for args in (("apply",), ("apply", "--only", "plugins", "--only", "extensions"), ("update",)):
+            with self.subTest(args=args):
+                result = self.run_cli(*args, "--dry-run")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("[RUN]", result.stdout)
                 self.assertEqual({path: path.read_bytes() for path in paths}, before)
 
     def test_nonzero_marketplace_or_plugin_operation_fails_reconciliation(self) -> None:
-        for operation, mode in (("marketplace-add", "sync"), ("plugin-install", "install"),
+        for operation, mode in (("marketplace-add", "apply"), ("plugin-install", "apply"),
                                 ("marketplace-update", "update"), ("plugin-upgrade", "update")):
             with self.subTest(operation=operation):
                 self.declare_plugins()
-                installed = self.run_cli("install")
+                installed = self.run_cli("apply")
                 self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
                 prior_registry = (self.marketplace_path if operation.startswith("marketplace") else self.user_plugins).read_bytes()
                 state_path = Path(os.environ["DOTAI_STATE_DIR"]) / "state.json"
                 prior_state = state_path.read_bytes()
                 with mock.patch.dict(os.environ, {"OMP_TEST_FAIL": operation}):
-                    result = self.run_cli(mode)
+                    result = self.run_cli(mode, "--only", "plugins")
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("[FAIL]", result.stdout)
                 self.assertEqual(state_path.read_bytes(), prior_state)
@@ -351,7 +351,7 @@ class OmpHealthCoverageTests(unittest.TestCase):
 
     def test_status_reports_package_marketplace_scopes_and_extension_health(self) -> None:
         self.declare_plugins()
-        installed = self.run_cli("install")
+        installed = self.run_cli("apply")
         self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
         self.manifest["packages"] = [{"name": "Fixture tool", "check": [sys.executable, "-c", "print('ready')"], "install": {}}]
         healthy = self.run_cli("status")
@@ -431,17 +431,20 @@ class OmpHealthCoverageTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), platform)
                 self.assertFalse(missing.exists())
 
-    def test_enforce_without_recommended_skills_rejects_before_mutation(self) -> None:
+    def test_apply_and_update_reject_recommendation_flags_before_mutation(self) -> None:
         self.write_json(self.manifest_path, self.manifest)
         manifest_before = self.manifest_path.read_bytes()
-        result = self.run_cli("sync", "--enforce")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("--recommended-skills", result.stderr)
-        self.assertEqual(self.manifest_path.read_bytes(), manifest_before)
-        self.assertFalse(Path(os.environ["DOTAI_STATE_DIR"]).exists())
-        self.assertFalse(self.marketplace_path.exists())
-        self.assertFalse(self.user_plugins.exists())
-        self.assertFalse(self.config_path.exists())
+        for mode in ("apply", "update"):
+            for flag in ("--recommended", "--recommended-skills", "--enforce"):
+                with self.subTest(mode=mode, flag=flag):
+                    result = self.run_cli(mode, flag)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(f"unrecognized arguments: {flag}", result.stderr)
+                    self.assertEqual(self.manifest_path.read_bytes(), manifest_before)
+                    self.assertFalse(Path(os.environ["DOTAI_STATE_DIR"]).exists())
+                    self.assertFalse(self.marketplace_path.exists())
+                    self.assertFalse(self.user_plugins.exists())
+                    self.assertFalse(self.config_path.exists())
 
     def test_doctor_warns_when_populated_local_bin_is_missing_from_shell_path_on_unix(self) -> None:
         other_bin = self.directory / "other-bin"

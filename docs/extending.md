@@ -2,7 +2,7 @@
 
 Use `./dotai.py` on Linux, WSL, and macOS, or `python dotai.py` in PowerShell. The `add` and `remove` commands validate and update entries in your user-owned `stack.json`; `add` does not install or start integrations, and `remove` leaves installed artifacts in place unless `--uninstall` is supplied. Modifying an existing manifest writes a private timestamped `stack.json.bak.*` backup before replacement, while repeating an identical `add` leaves the file untouched without creating another backup. Reusing a skill source, MCP or marketplace name, plugin ID, or tool name with `add` replaces that entire manifest entry, so repeat every skill selection or option you want to retain.
 
-For skills, MCP servers, marketplaces, and plugins, preview with `./dotai.py sync --dry-run`, then apply with `./dotai.py sync`. For command-line tools, use `./dotai.py install --dry-run` and `./dotai.py install`; `sync` skips package checks, installation, updates, and package configuration. Invalid additions leave the existing manifest unchanged, so correct the input and retry. On a fresh clone, initialize the default manifest with `./dotai.py validate` before previews if you want to separate first-use initialization from a dry run.
+Preview with `./dotai.py plan`, then run `./dotai.py apply`. Limit either command to a section such as `--only skills` or `--only mcp` to skip package operations. Invalid additions leave the existing manifest unchanged, so correct the input and retry. On a fresh clone, initialize the default manifest with `./dotai.py validate` before previews if you want to separate first-use initialization from a dry run.
 
 ## Add a skill source
 
@@ -12,7 +12,7 @@ For skills, MCP servers, marketplaces, and plugins, preview with `./dotai.py syn
 
 Skills default to the `universal` agent target, which installs into `~/.agents/skills/`, the user-level location OMP discovers. Repeat `--skill` to select several skills. DotAi preserves the original selections for installation and infers agent-scoped health-check directories using the skills installer's name normalization: lowercase, replace runs outside `a-z`, `0-9`, `.`, and `_` with `-`, trim leading/trailing dots and hyphens, then cap at 255 characters (falling back to `unnamed-skill` if empty). For example, `--skill ALPHA` checks `~/.agents/skills/alpha/SKILL.md`.
 
-For optional skills that belong only in a particular project, use the [vetted project skills guide](project-skills.md). Its commands run the Skills CLI from the target project and install into local `.agents/skills/`; DotAi's `add skill` and `sync` continue to manage user-global manifest entries.
+For optional skills that belong only in a particular project, use the [vetted project skills guide](project-skills.md). Its commands run the Skills CLI from the target project and install into local `.agents/skills/`; DotAi's `add skill` and `apply` continue to manage user-global manifest entries.
 
 Use `--check-skill NAME` to override inferred checks when the installed directory differs. Explicit check names are used exactly as provided, without normalization; repeat the option for each expected directory.
 
@@ -24,39 +24,34 @@ For a skill that needs persistent, non-secret OMP child-command defaults, repeat
 ./dotai.py add skill GoogleChrome/modern-web-guidance --skill modern-web-guidance --omp-env DISABLE_TELEMETRY=1
 ```
 
-This option saves `ompEnvironment` with the skill entry; `sync` applies it automatically before skill installation. Repeat these options when replacing the same source. Only simple literal values are supported; see [skill environment defaults](configuration.md#skill-environment-defaults) for allowed characters, environment precedence, backups, and runtime requirements. Existing users should prefer accepting the complete recommendation through `sync --recommended-skills`, so the privacy setting travels with the selected skill.
+This option saves `ompEnvironment` with the skill entry; `apply` applies it automatically before skill installation. Repeat these options when replacing the same source. Only simple literal values are supported; see [skill environment defaults](configuration.md#skill-environment-defaults) for allowed characters, environment precedence, backups, and runtime requirements. Existing users should prefer accepting the complete recommendation through `recommendations apply --only skills`, so the privacy setting travels with the selected skill.
 
 After synchronization, restart OMP so it discovers newly installed skills. With OMP's default `skills.enableSkillCommands` setting, invoke them as `/skill:<name>` commands, for example `/skill:grilling` or `/skill:commit-and-document`; the shorter `/<name>` form is not the registered command syntax.
 
-Normal `install` and `sync` leave named skills untouched only when their configured-agent files match the GitHub folder tree hash in the skills.sh v3 global lock and its source metadata matches the requested repository. The lock is keyed by skill name, not agent: another agent's independent copy does not prove ownership of the configured target. DotAi checks the entire installed folder, including supporting files and executable modes, rather than trusting a matching name or `SKILL.md` alone. This verifies the local installation, not whether the upstream source has changed.
+Normal `apply` runs leave named skills untouched only when their configured-agent files match the GitHub folder tree hash in the skills.sh v3 global lock and its source metadata matches the requested repository. The lock is keyed by skill name, not agent: another agent's independent copy does not prove ownership of the configured target. DotAi checks the entire installed folder, including supporting files and executable modes, rather than trusting a matching name or `SKILL.md` alone. This verifies the local installation, not whether the upstream source has changed.
 
 DotAi reads `$XDG_STATE_HOME/skills/.skill-lock.json` when `XDG_STATE_HOME` is set; otherwise it reads `~/.agents/.skill-lock.json`. Setting XDG changes only the lock location, not the installed skill directory. It does not fall back to a stale home-directory lock when the XDG lock is missing or unreadable.
 
 Public GitHub repository-root spellings such as `owner/repo`, `github:owner/repo`, and `https://github.com/owner/repo` (with an optional `.git` suffix or trailing slash on the URL) are treated as equivalent. Different repositories, hosts, refs, and subpaths are not collapsed together. Refresh avoidance is conservative: non-GitHub sources, ref/subpath selections, missing or invalid hashes, changed content or modes, and copies whose original tree cannot be reconstructed are reconciled rather than attributed to the wrong source. Such sources may be fetched again on each run.
 
-`./dotai.py update` refreshes every declared skill source from its configured repository/ref, even when installed files match the local lock. It reuses the selected skills and configured agent from your manifest rather than updating every skill in the global lock; it does not adopt new manifest recommendations. Refreshing replaces the selected installed copies, including local edits. Use `./dotai.py sync --update-skills` for the same skill refresh without package updates; `./dotai.py install --force` refreshes them too. Accepting a changed recommended source also refreshes it. Preview with `./dotai.py update --dry-run`, then restart OMP after applying updates to load the refreshed skills.
+`./dotai.py update` refreshes every declared skill source from its configured repository/ref, even when installed files match the local lock. It reuses the selected skills and configured agent from your manifest rather than updating every skill in the global lock; it does not adopt new manifest recommendations. Refreshing replaces the selected installed copies, including local edits. Use `./dotai.py apply --only skills --update-skills` for the same skill refresh without package updates; `./dotai.py apply --force` refreshes them too. After adopting recommendations, use `apply --only skills --update-skills` to refresh even verified copies. Preview with `./dotai.py update --dry-run`, then restart OMP after applying updates to load the refreshed skills.
 
 Sources without named `checkSkills` cannot be confirmed installed and are still reconciled on each run. Naming the expected skills enables source and content verification; it does not override missing or ambiguous ownership evidence.
 
-Normal `sync`, including `sync --dry-run`, compares your existing manifest with the repository's recommended skills. Pending additions, updates, and removals appear as a human-readable list of `owner/repository` sources and selected skill names, with instructions for reviewing them; locally differing recommended sources are reported and preserved. This notice does not prompt, adopt recommendations, or install skills absent from your manifest. No notice is shown when recommendations already match.
+## Adopt curated recommendations
 
-To review and accept skill recommendations added, changed, or removed from `stack.example.json`, run:
-
-```sh
-./dotai.py sync --recommended-skills
-```
-
-DotAi describes proposed source changes, old/new skill selections, agents, and changed field names, then lets you accept all changes, review each change, or cancel. It does not dump the manifest or unrelated credential/configuration values. Accepted removals also uninstall the retired skills so OMP no longer discovers them; rejected changes are offered again later. User-added sources and locally modified recommended entries are preserved. Use `./dotai.py sync --recommended-skills --dry-run` to preview changes and planned actions without changing files or machine state.
-
-To review and apply baseline recommendations across the full stack (`packages`, `skills`, `mcp.servers`, and `ompExtensions`), use `--recommended` on `install`, `update`, or `sync`:
+`stack.example.json` contains the maintainer's selections. After pulling repository updates, compare them with your own manifest:
 
 ```sh
-./dotai.py install --recommended --dry-run
-./dotai.py install --recommended
-./dotai.py update --recommended --enforce
+./dotai.py recommendations
+./dotai.py recommendations apply
+./dotai.py plan
+./dotai.py apply
 ```
 
-Full-stack previews describe package names and changed fields (`install`, `update`, `configure`, `minimumVersion`, `updateGroup`), skill selections, MCP server names with transport and changed fields (redacting credential values without exposing headers or environment values), and `ompExtensions` path additions or removals—never raw JSON payloads. A manifest that DotAi initializes from `stack.example.json` (first use or `init`) records ownership of every copied baseline entry immediately, so later recipe changes are proposed as updates even if the first reconciliation failed. Manifests without recorded ownership initialize it conservatively on first recommendation review from exact matches with the current `stack.example.json`. Ownership persists in `recommended-baseline.json` alongside `recommended-skills.json`. `--recommended --enforce` proposes adopting exact `stack.example.json` recipes for locally differing baseline items (such as older `RTK` or `Graphify` package entries) while preserving custom user-added tools, MCP servers, and extensions. When `sync --recommended` modifies package entries, `sync` still skips package installers and prints a reminder to run `dotai install` or `dotai update`.
+The preview shows changed package recipes, skill selections, MCP servers and OMP extensions without printing configuration values. Adoption offers all, each or none, backs up your manifest and records accepted entries in `recommended-baseline.json` and `recommended-skills.json`. It does not install additions. Accepted skill removals retire verified copies immediately.
+
+Use `--only skills` on either recommendation command for skills alone. Local edits are preserved unless you request `--enforce` and approve the proposed replacement. Custom tools, servers and extensions remain yours.
 
 Named retirements and retained selections match installed-directory identities from the Skills CLI listing, not its original frontmatter names. Inferred selections use installer normalization; nonempty explicit `--check-skill` directories remain exact and authoritative. A wildcard retirement resolves every installed directory attributed to that source and configured agent, regardless of its health-check selection. Named dry runs preview directory paths without querying the installer; wildcard resolution is deferred until application.
 
@@ -66,13 +61,13 @@ The Skills CLI can include other agents' directories even with `--agent` selecte
 
 If listing, directory removal, or verification fails, the manifest and recommendation ownership are restored so retirement remains pending; directories already removed are not restored. Remaining files cannot be reported as a successful retirement even if their source metadata disappears. An installation failure after an accepted addition or migration retains the saved configuration for retry and does not record successful reconciliation.
 
-The first run on an existing installation establishes recommendation ownership conservatively from exact matches in the current example. Entries DotAi cannot prove it previously recommended remain user-owned. To review exact recommendations for locally differing sources, run `./dotai.py sync --recommended-skills --enforce`.
+The first run on an existing installation establishes recommendation ownership conservatively from exact matches in the current example. Entries DotAi cannot prove it previously recommended remain user-owned. To review exact recommendations for locally differing sources, run `./dotai.py recommendations apply --only skills --enforce`.
 
-Enforced sync starts by listing user-owned sources declared in the selected manifest but absent from the current recommendations, including old defaults whose recommendation ownership was never recorded. The cleanup list shows one `owner/repository/skill` per named selection, or just `owner/repository` for wildcard or unspecified selections, rather than a JSON diff. It asks whether to remove those entries and their source-verified installed copies. Answer `y` or `yes` to apply cleanup immediately with a manifest backup; answer anything else, press Enter, or leave input unavailable to preserve them. Preserved sources are skipped during this enforced sync, even with `--update-skills`; ordinary sync still manages them. Undeclared skills and other agents' independent copies remain untouched. Shared or ambiguous copies cannot be removed automatically.
+`recommendations apply --only skills --enforce` starts by listing user-owned sources declared in the selected manifest but absent from the current recommendations, including old defaults whose recommendation ownership was never recorded. The cleanup list shows one `owner/repository/skill` per named selection, or just `owner/repository` for wildcard or unspecified selections, rather than a JSON diff. It asks whether to remove those entries and their source-verified installed copies. Answer `y` or `yes` to apply cleanup immediately with a manifest backup; answer anything else, press Enter, or leave input unavailable to preserve them. Preserved sources stay in the manifest for the next `apply`. Undeclared skills and other agents' independent copies remain untouched. Shared or ambiguous copies cannot be removed automatically.
 
-After that choice, DotAi continues to the recommendation preview and acceptance prompt. Cleanup consent and recommendation acceptance are separate: declining the recommendation changes does not undo previously confirmed cleanup. A cleanup failure restores the manifest, leaves ownership unchanged, and stops before recommendation installation; already removed directories are not restored. `--dry-run` does not prompt: cleanup and the following proposal remain explicitly conditional on cleanup confirmation, without modifying the manifest, state, or installed skills.
+After that choice, DotAi continues to the recommendation preview and acceptance prompt. Cleanup consent and recommendation acceptance are separate: declining the recommendation changes does not undo previously confirmed cleanup. A cleanup failure restores the manifest, leaves ownership unchanged, and stops before recommendation installation; already removed directories are not restored. `recommendations --only skills --enforce` does not prompt: cleanup and the following proposal remain explicitly conditional on cleanup confirmation, without modifying the manifest, state, or installed skills.
 
-Normal `sync` runs do not rewrite existing `stack.json` skill entries. To migrate all legacy skill entries that still target Pi, run:
+Normal `apply` runs do not rewrite existing `stack.json` skill entries. To migrate all legacy skill entries that still target Pi, run:
 
 ```sh
 ./dotai.py fix
@@ -80,7 +75,7 @@ Normal `sync` runs do not rewrite existing `stack.json` skill entries. To migrat
 
 DotAi shows the affected sources, skill selections, and proposed agent changes, then waits for confirmation. Answer `y` to apply the changes. Use `./dotai.py fix --dry-run` to preview the migration and installation operations without modifying the manifest or machine. The command changes only `"agent": "pi"` skill entries to `"agent": "universal"`, creates a timestamped manifest backup, and leaves the old Pi-installed files in place.
 
-After the migration, future `./dotai.py sync` runs use `~/.agents/skills/`. `sync` alone intentionally does not change an existing manifest's agent selections.
+After the migration, future `./dotai.py apply` runs use `~/.agents/skills/`. `apply` alone intentionally does not change an existing manifest's agent selections.
 
 ## Add a remote MCP server
 
@@ -102,14 +97,14 @@ Add repeatable HTTP headers with `--header NAME=VALUE`. For secrets, use the env
   --header CONTEXT7_API_KEY=CONTEXT7_API_KEY
 
 export CONTEXT7_API_KEY="your-key"
-./dotai.py sync
+./dotai.py apply
 ```
 
 PowerShell uses the same environment-variable reference:
 
 ```powershell
 $env:CONTEXT7_API_KEY = "your-key"
-python dotai.py sync
+python dotai.py apply
 ```
 
 OMP resolves a header value as an environment-variable name first and uses a literal value only when that variable is absent. Do not expand the secret in the command or pass the key itself: that would write the credential into `stack.json`. Ensure referenced variables are defined before starting OMP.
@@ -175,7 +170,7 @@ Use `remove` to delete a declared entry from `stack.json` with a private timesta
 ./dotai.py remove tool Example
 ```
 
-`remove skill` matches an exact `source` first and falls back to an equivalent normalized GitHub repository root (`owner/repo`, `github:owner/repo`, or `https://github.com/owner/repo[.git]`) only when a single manifest entry matches unambiguously. Removing a repository-recommended skill preserves that local removal as a user modification during ordinary `sync --recommended-skills`; pass `--enforce` if you later want to re-adopt the baseline recommendation. If a skill declared `ompEnvironment`, removing the manifest entry alone updates `~/.omp/agent/.env` on the next `sync`, `install`, or `update` (or immediately when `--uninstall` is used).
+`remove skill` matches an exact `source` first and falls back to an equivalent normalized GitHub repository root (`owner/repo`, `github:owner/repo`, or `https://github.com/owner/repo[.git]`) only when a single manifest entry matches unambiguously. Removing a repository-recommended skill preserves that local removal as a user modification during ordinary `recommendations apply --only skills`; pass `--enforce` if you later want to re-adopt the baseline recommendation. If a skill declared `ompEnvironment`, removing the manifest entry alone updates `~/.omp/agent/.env` on the next `apply` or `update` (or immediately when `--uninstall` is used).
 
 Add `--uninstall` on skills, MCP servers, plugins, or marketplaces to clean up the managed machine integration at the same time:
 
@@ -189,12 +184,12 @@ Add `--uninstall` on skills, MCP servers, plugins, or marketplaces to clean up t
 - `remove skill --uninstall` retires source-proven skill directories in the entry's configured agent root using the same shared-link safety checks as recommendation retirement, and rebuilds `~/.omp/agent/.env` from the remaining skills' `ompEnvironment` declarations.
 - `remove mcp --uninstall` removes the named server only from the configured MCP target file's `mcpServers` object (after creating a private timestamped backup), preserving unrelated target servers, top-level keys, and external provider configs (`.cursor/mcp.json`, `.claude/mcp.json`, etc.).
 - `remove plugin --uninstall` uninstalls the plugin from its declared `user` or `project` OMP scope when registered, and `remove marketplace --uninstall` removes the OMP marketplace registration when present.
-- If `--uninstall` fails, DotAi restores `stack.json` from its backup and exits `1`; already removed skill directories are not restored, so rerun `sync` or `remove` after resolving the failure.
+- If `--uninstall` fails, DotAi restores `stack.json` from its backup and exits `1`; already removed skill directories are not restored, so rerun `apply` or `remove` after resolving the failure.
 - `remove tool` is manifest-only: `--uninstall` is refused with exit code `2` so shared system binaries (`curl`, `node`, `uv`, `gh`, etc.) are never uninstalled automatically. Use your platform package manager directly if you also want to uninstall the binary.
 
 ### Adopt GitHub CLI
 
-New manifests include GitHub CLI. Existing installations can preview and adopt it directly from [`stack.example.json`](../stack.example.json) with `./dotai.py install --recommended --dry-run` and `./dotai.py install --recommended`, which backs up `stack.json`, preserves custom entries, and installs declared packages (`sync --recommended-skills` manages skills only and does not adopt package changes).
+New manifests include GitHub CLI. Existing installations can select it with `./dotai.py recommendations apply`, then run `./dotai.py apply --target "GitHub CLI"`.
 
 The [official Ubuntu installation method](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) is adapted to use the already-declared `curl`, work as root without `sudo`, and clean up temporary downloads. Installation and updates provision `/etc/apt/keyrings/githubcli-archive-keyring.gpg` and `/etc/apt/sources.list.d/github-cli.list` before refreshing apt metadata and installing `gh`. A failed download stops before replacing those files. Updates establish the official repository even for an existing distribution-provided `gh`. Other apt sources are not changed.
 

@@ -57,7 +57,7 @@ The skill-curation review previously treated this repository's simplification ru
 - `ompExtensions` contains global OMP extension paths managed by DotAi. Reconciliation must append semantically missing paths through `omp config` without replacing unrelated user extensions, and status must verify both registration and source availability.
 - RTK integration requires version 0.43 or newer and must use `rtk init -g --agent pi` plus `~/.pi/agent/extensions/rtk.ts` in `ompExtensions`. Do not replace it with the Codex rules integration; Codex setup is independent and user-owned.
 - Linux RTK installs/updates fetch the latest GitHub release archive and verify its per-architecture SHA-256 digest against the release's `checksums.txt` before extraction or installation, avoiding unreviewed branch installer scripts and manual version pins; existing user manifests adopt baseline recipe changes explicitly.
-- Keep routing optional and post-authentication: install, open OMP for the first time, authenticate a supported provider, preview `configure omp-routing --dry-run`, then explicitly apply it. Authentication stays in OMP; `install`, `update`, and `sync` do not discover providers or write routing. Unconfigured routing produces a non-failing `INACTIVE` hint.
+- Keep routing optional and post-authentication: install, open OMP for the first time, authenticate a supported provider, preview `configure omp-routing --dry-run`, then explicitly apply it. Authentication stays in OMP; `apply` and `update` do not discover providers or write routing. Unconfigured routing produces a non-failing `INACTIVE` hint.
 - Keep provider/model policy in `routing-recommendations.json`, resolve only available models, and preserve unmanaged OMP records. Legacy static `ompRouting.roles` is accepted only by the explicit configure migration; behavioral fixtures use synthetic catalogs rather than current model IDs.
 - Preserve unmanaged user configuration. MCP reconciliation retains unrelated servers and top-level values, creates a timestamped backup before changing an existing file, and is idempotent. Create backups exclusively with mode `0600` on POSIX.
 - Match MCP health semantically across OMP-discovered provider files, independent of aliases and extra authentication fields. Equivalent requirements can share one healthy entry. Retain file/section provenance, write only the target `mcpServers` container, distinguish stdio working directories, and report disabled or ambiguous provider conflicts without overwriting user entries.
@@ -65,8 +65,8 @@ The skill-curation review previously treated this repository's simplification ru
 - Secret-bearing header and environment values must be references to environment variables or secret commands supported by OMP, never literal credentials in `stack.example.json` or tests. Use placeholders in documentation.
 - Skill status is agent-scoped. A skill found only in another agent's plugin cache is not active for OMP and must be reported as `INACTIVE`, not `OK`.
 - Named `add skill --skill` selections infer installer-normalized check directories; explicit `--check-skill` values stay authoritative. Missing or wildcard checks report `UNVERIFIED`, not guessed installation health.
-- Skip routine skill refreshes only when v3 lock source metadata and the configured agent's full GitHub folder tree hash prove ownership. Read the authoritative XDG lock when set; global name-only ownership cannot prove an independent agent copy. Unknown provenance refreshes conservatively; `sync --update-skills`, `install --force`, and accepted recommendation changes refresh explicitly.
-- Recommended skill reconciliation preserves locally modified entries by default. `sync --recommended-skills --enforce` first offers explicit cleanup of user-owned manifest sources absent from the recommendations; preserve and skip those sources for that run when cleanup is declined. Then review exact selections for sources in `stack.example.json`. Keep cleanup consent separate from recommendation acceptance, preserve undeclared skills and other agents' independent copies, and keep dry-run cleanup conditional and non-mutating.
+- Skip routine skill refreshes only when v3 lock source metadata and the configured agent's full GitHub folder tree hash prove ownership. Read the authoritative XDG lock when set; global name-only ownership cannot prove an independent agent copy. Unknown provenance refreshes conservatively; `apply --update-skills`, `apply --force`, and `update` refresh explicitly. Recommendation adoption is separate from installation.
+- Recommended skill reconciliation preserves locally modified entries by default. `recommendations apply --only skills --enforce` first offers explicit cleanup of user-owned manifest sources absent from the recommendations; preserve and skip those sources for that run when cleanup is declined. Then review exact selections for sources in `stack.example.json`. Keep cleanup consent separate from recommendation acceptance, preserve undeclared skills and other agents' independent copies, and keep dry-run cleanup conditional and non-mutating.
 - Keep status labels consistent: `OK` is green, `RUN` is cyan, `INACTIVE`, `DRIFT`, and `UNVERIFIED` are yellow, and `MISSING` and `FAIL` are red. Respect `--color auto|always|never`, `NO_COLOR`, and `FORCE_COLOR`.
 - For command output and subprocess changes, follow `docs/development.md`'s command output conventions: use `Runner.say` or `terminal.say` for display, keep captured protocol streams separate and raw, and reserve sanitized diagnostics for `--verbose`. Preserve failure and dry-run semantics.
 - Windows package operations must use Scoop. Do not introduce Winget commands.
@@ -88,17 +88,18 @@ Validate the local manifest (this initializes it from the example when absent):
 rtk python3 dotai.py validate
 ```
 
-Also validate the tracked baseline with `rtk python3 dotai.py --manifest stack.example.json validate`. Exercise mutation examples with an initialized, explicit temporary manifest and isolated home/state directories, never the user's `stack.json`. First-use default-manifest initialization also precedes dry-run previews.
+Also validate the tracked baseline with `rtk python3 dotai.py --manifest stack.example.json validate`. Exercise mutation examples with an initialized, explicit temporary manifest and isolated home/state directories, never the user's `stack.json`. First-use default-manifest initialization precedes `--dry-run`; `plan` and the read-only `recommendations` preview use the example in memory.
 
 For CLI behavior changes, exercise the affected command directly. Useful smoke checks:
 
 ```sh
 rtk python3 dotai.py status
 rtk python3 dotai.py doctor
-rtk python3 dotai.py sync --dry-run
+rtk python3 dotai.py plan
+rtk python3 dotai.py recommendations
 rtk python3 dotai.py version
 rtk python3 dotai.py fix --dry-run
-rtk python3 dotai.py --platform windows install --force --dry-run
+rtk python3 dotai.py --platform windows apply --force --dry-run
 rtk python3 dotai.py configure omp-routing --help
 ```
 

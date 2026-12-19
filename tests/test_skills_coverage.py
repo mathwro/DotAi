@@ -436,7 +436,10 @@ class SkillCoverageTests(unittest.TestCase):
         removed = self.installed("personal", repo="user/custom")
         independent = self.installed("personal", repo="user/custom", agent="pi")
         undeclared = self.installed("unmanaged", repo="user/other")
-        original = self.prepare([custom], [recommended], [])
+        self.prepare([custom], [recommended], [])
+        example = manifest([recommended])
+        example["mcp"]["servers"]["extra"] = {"url": "https://extra.example.com/mcp"}
+        self.example.write_text(json.dumps(example), encoding="utf-8")
         original_bytes = self.path.read_bytes()
         self.configure(refresh_files=True)
 
@@ -448,19 +451,40 @@ class SkillCoverageTests(unittest.TestCase):
                 self.assertEqual(json.loads(self.path.read_text())["skills"], [])
             return reply
 
+        command = ["--manifest", str(self.path)]
         with mock.patch("builtins.input", side_effect=answer):
-            result = cli.main(["--manifest", str(self.path), "sync", "--recommended-skills", "--enforce"])
+            result = cli.main([*command, "recommendations", "apply", "--only", "skills", "--enforce"])
 
         self.assertEqual(result, 0)
-        self.assertEqual(json.loads(self.path.read_text())["skills"], [recommended])
+        saved = json.loads(self.path.read_text())
+        self.assertEqual(saved["skills"], [recommended])
+        self.assertEqual(saved["mcp"]["servers"], {})
         self.assertEqual(state.managed_recommendations(self.path), [recommended])
         self.assertFalse(removed.exists())
         self.assertTrue(independent.is_dir())
         self.assertTrue(undeclared.is_dir())
-        self.assertEqual((self.home / ".agents" / "skills" / "recommended" / "SKILL.md").read_text(), "refreshed by installer")
         self.assertIn(original_bytes, [p.read_bytes() for p in self.home.glob("stack.json.bak.*")])
+        target = self.home / ".agents" / "skills" / "recommended" / "SKILL.md"
+        self.assertFalse(target.exists())
+        self.assertFalse((self.home / "fetched.json").exists())
+        self.assertFalse((self.home / "state" / "state.json").exists())
 
-    def test_enforce_declined_cleanup_preserves_and_skips_user_sources(self):
+        self.assertEqual(cli.main([*command, "apply", "--only", "skills"]), 0)
+        self.assertEqual(target.read_text(), "refreshed by installer")
+
+    def test_confirmed_cleanup_survives_declined_recommendations(self):
+        custom = {**source(["personal"]), "source": "user/custom"}
+        personal = self.installed("personal", repo="user/custom")
+        self.prepare([custom], [source(["new"])], [])
+        with mock.patch("builtins.input", side_effect=["y", "n"]):
+            result = cli.main(["--manifest", str(self.path), "recommendations", "apply", "--only", "skills", "--enforce"])
+        self.assertEqual(result, 0)
+        self.assertFalse(personal.exists())
+        self.assertEqual(json.loads(self.path.read_text())["skills"], [])
+        self.assertEqual(state.managed_recommendations(self.path), [])
+        self.assertFalse((self.home / "fetched.json").exists())
+
+    def test_declined_cleanup_preserves_all_installed_skills_until_explicit_refresh(self):
         custom = {**source(["personal"]), "source": "user/custom"}
         recommended = source(["recommended"], checks=["recommended"])
         personal = self.installed("personal", repo="user/custom")
@@ -472,17 +496,18 @@ class SkillCoverageTests(unittest.TestCase):
                 self.prepare([custom, recommended], [recommended], [recommended])
                 (active / "SKILL.md").write_text("old recommended content")
                 with mock.patch("builtins.input", side_effect=[answer]):
-                    result = cli.main(["--manifest", str(self.path), "sync", "--recommended-skills", "--enforce", "--update-skills"])
+                    result = cli.main(["--manifest", str(self.path), "recommendations", "apply", "--only", "skills", "--enforce"])
                 self.assertEqual(result, 0)
                 self.assertEqual(json.loads(self.path.read_text())["skills"], [custom, recommended])
                 self.assertEqual((personal / "SKILL.md").read_bytes(), personal_bytes)
-                self.assertEqual((active / "SKILL.md").read_text(), "refreshed by installer")
+                self.assertEqual((active / "SKILL.md").read_text(), "old recommended content")
         self.assertFalse(list(self.home.glob("stack.json.bak.*")))
-        # Ordinary sync still manages declared custom sources.
-        self.assertEqual(cli.main(["--manifest", str(self.path), "sync", "--update-skills"]), 0)
+        self.assertFalse((self.home / "fetched.json").exists())
+        self.assertEqual(cli.main(["--manifest", str(self.path), "apply", "--only", "skills", "--update-skills"]), 0)
         self.assertEqual((personal / "SKILL.md").read_text(), "refreshed by installer")
+        self.assertEqual((active / "SKILL.md").read_text(), "refreshed by installer")
 
-    def test_enforce_cleanup_failure_stops_before_recommended_installation(self):
+    def test_enforce_cleanup_failure_stops_before_recommendation_review(self):
         custom = {**source(["personal"]), "source": "user/custom"}
         recommended = source(["recommended"], checks=["recommended"])
         personal = self.installed("personal", repo="user/custom")
@@ -490,7 +515,7 @@ class SkillCoverageTests(unittest.TestCase):
         manifest_bytes, history_bytes = self.path.read_bytes(), self.history.read_bytes()
         self.configure(malformed="initial", refresh_files=True)
         with mock.patch("builtins.input", side_effect=["y"]):
-            result = cli.main(["--manifest", str(self.path), "sync", "--recommended-skills", "--enforce"])
+            result = cli.main(["--manifest", str(self.path), "recommendations", "apply", "--only", "skills", "--enforce"])
         self.assertEqual(result, 1)
         self.assertEqual(json.loads(self.path.read_text()), original)
         self.assertEqual(self.path.read_bytes(), manifest_bytes)
@@ -499,32 +524,33 @@ class SkillCoverageTests(unittest.TestCase):
         self.assertFalse((self.home / ".agents" / "skills" / "recommended").exists())
         self.assertFalse((self.home / "state" / "state.json").exists())
 
-    def test_enforce_cleanup_dry_run_previews_without_prompting_or_mutation(self):
+    def test_enforce_cleanup_preview_neither_prompts_nor_reconciles(self):
         custom = {**source(["personal"]), "source": "user/custom"}
         recommended = source(["recommended"], checks=["recommended"])
         personal = self.installed("personal", repo="user/custom")
         self.prepare([custom], [recommended], [])
         manifest_bytes, history_bytes = self.path.read_bytes(), self.history.read_bytes()
         output = io.StringIO()
-        with mock.patch("builtins.input", side_effect=AssertionError("dry run prompted")), contextlib.redirect_stdout(output):
-            result = cli.main(["--manifest", str(self.path), "sync", "--recommended-skills", "--enforce", "--dry-run"])
+        with mock.patch("builtins.input", side_effect=AssertionError("preview prompted")), contextlib.redirect_stdout(output):
+            result = cli.main(["--manifest", str(self.path), "recommendations", "--only", "skills", "--enforce"])
         self.assertEqual(result, 0)
         self.assertIn(str(personal), output.getvalue())
-        self.assertIn("Reconcile skills from owner/repo", output.getvalue())
-        self.assertNotIn("Reconcile skills from user/custom", output.getvalue())
+        self.assertIn("owner/repo", output.getvalue())
+        self.assertNotIn("Reconcile skills", output.getvalue())
         self.assertEqual(self.path.read_bytes(), manifest_bytes)
         self.assertEqual(self.history.read_bytes(), history_bytes)
         self.assertTrue(personal.is_dir())
         self.assertEqual(json.loads((self.home / "installer.json").read_text()).get("lists", 0), 0)
         self.assertFalse(list(self.home.glob("stack.json.bak.*")))
 
-    def test_failed_accepted_install_retains_accepted_configuration_for_retry(self):
+    def test_failed_apply_retains_adopted_configuration_for_retry(self):
         added = source(["alpha"], checks=["alpha"])
-        original = self.prepare([], [added], [])
+        self.prepare([], [added], [])
         self.configure(add_fail=True)
+        command = ["--manifest", str(self.path)]
         with mock.patch("builtins.input", return_value="a"):
-            result = cli.main(["--manifest", str(self.path), "sync", "--recommended-skills"])
-        self.assertEqual(result, 1)
+            self.assertEqual(cli.main([*command, "recommendations", "apply", "--only", "skills"]), 0)
+        self.assertEqual(cli.main([*command, "apply", "--only", "skills"]), 1)
         self.assertEqual(json.loads(self.path.read_text())["skills"], [added])
         self.assertEqual(state.managed_recommendations(self.path), [added])
         self.assertFalse((self.home / "state" / "state.json").exists())
@@ -569,9 +595,9 @@ class SkillCoverageTests(unittest.TestCase):
         preserved = {path: path.read_bytes() for path in (self.path, independent, undeclared)}
         command = ["--manifest", str(self.path)]
 
-        for mode in ("install", "sync"):
-            with self.subTest(mode=mode):
-                self.assertEqual(cli.main([*command, mode]), 0)
+        for args in (["apply"], ["apply", "--only", "skills"]):
+            with self.subTest(args=args):
+                self.assertEqual(cli.main([*command, *args]), 0)
                 self.assertEqual(target.read_text(), "# Alpha\n")
         before_preview = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
         self.assertEqual(cli.main([*command, "update", "--dry-run"]), 0)

@@ -21,19 +21,15 @@ def reconcile(
     mode: str,
     force: bool = False,
     include_dependencies: bool = False,
-    managed_skills: list[dict[str, Any]] | None = None,
     update_skills: bool = False,
-    refresh_sources: set[str] | None = None,
-    recommended_only: bool = False,
-    managed_baseline: dict[str, Any] | None = None,
     active_sections: set[str] | None = None,
     preserve_skill_env: bool = False,
     unselected_mcp_servers: dict[str, Any] | None = None,
 ) -> int:
-    if mode != "sync" and (active_sections is None or "packages" in active_sections):
+    if active_sections is None or "packages" in active_sections:
         if manifest["packages"]:
             runner.plan_section("Packages")
-        package_manager.reconcile_packages(manifest, runner, mode, force, include_dependencies)
+        package_manager.reconcile_packages(manifest, runner, "install" if mode == "apply" else mode, force, include_dependencies)
     if active_sections is None or "extensions" in active_sections:
         if manifest.get("ompExtensions"):
             runner.plan_section("OMP extensions")
@@ -43,14 +39,12 @@ def reconcile(
             runner.plan_section("Skills")
         skill_manager.reconcile_skills(
             manifest, runner, update_skills=mode == "update" or force or update_skills,
-            refresh_sources=refresh_sources,
-            recommended_only=recommended_only,
             preserve_existing_env=preserve_skill_env,
         )
     if active_sections is None or "plugins" in active_sections:
         if manifest["plugins"] or manifest["marketplaces"]:
             runner.plan_section("Marketplaces and plugins")
-        omp_config.reconcile_plugins(manifest, runner, "install" if mode == "sync" else mode)
+        omp_config.reconcile_plugins(manifest, runner, mode)
     if active_sections is None or "mcp" in active_sections:
         runner.plan_section("MCP")
         try:
@@ -70,7 +64,7 @@ def reconcile(
         blocked = f"; blocked by {len(runner.failures)} issue{'s' if len(runner.failures) != 1 else ''}" if runner.failures else ""
         runner.say(f"\n{count} planned step{'s' if count != 1 else ''}{blocked}. No changes applied.")
         return 1 if runner.failures else 0
-    app_state.save_state(manifest_path, runner, mode, managed_skills, managed_baseline)
+    app_state.save_state(manifest_path, runner, mode)
     if runner.failures:
         runner.say(f"\n{terminal.styled('Reconciliation failed:', 'red', 'bold')}")
         for failure in runner.failures:

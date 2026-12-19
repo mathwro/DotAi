@@ -107,12 +107,10 @@ def skill_source_owned(skill: dict[str, Any], owners: dict[str, Any]) -> bool:
 
 
 def declared_skill_environment(
-    manifest: dict[str, Any], runner: runtime.Runner, *, recommended_sources: set[str] | None = None,
+    manifest: dict[str, Any], runner: runtime.Runner,
 ) -> dict[str, str] | None:
     environment: dict[str, str] = {}
     for skill in manifest["skills"]:
-        if recommended_sources is not None and skill["source"] not in recommended_sources:
-            continue
         for name, value in skill.get("ompEnvironment", {}).items():
             if name in environment and environment[name] != value:
                 detail = f"OMP skill environment: conflicting declarations for {name}"
@@ -125,15 +123,11 @@ def declared_skill_environment(
 
 def reconcile_skills(
     manifest: dict[str, Any], runner: runtime.Runner, *, update_skills: bool = False,
-    refresh_sources: set[str] | None = None, recommended_only: bool = False,
     preserve_existing_env: bool = False,
 ) -> None:
-    recommended_sources = {
-        skill["source"] for skill in manifests.load_manifest(manifests.EXAMPLE_MANIFEST)["skills"]
-    } if recommended_only else None
-    environment = declared_skill_environment(manifest, runner, recommended_sources=recommended_sources)
+    environment = declared_skill_environment(manifest, runner)
     if environment is None or not omp_config.reconcile_skill_environment(
-        environment, runner, preserve_existing=recommended_only or preserve_existing_env
+        environment, runner, preserve_existing=preserve_existing_env
     ):
         return
     xdg_state = os.environ.get("XDG_STATE_HOME")
@@ -145,11 +139,7 @@ def reconcile_skills(
     owned = lock.get("skills") if lock.get("version") == 3 else None
     owners = owned if isinstance(owned, dict) else {}
     for skill in manifest["skills"]:
-        if recommended_sources is not None and skill["source"] not in recommended_sources:
-            terminal.say(f"{terminal.badge('INACTIVE')} Skills from {skill['source']}: preserved; skipped during enforced sync")
-            continue
-        refresh = update_skills or (refresh_sources is not None and skill["source"] in refresh_sources)
-        if not refresh and skill_status(skill)[0] and skill_source_owned(skill, owners):
+        if not update_skills and skill_status(skill)[0] and skill_source_owned(skill, owners):
             terminal.say(f"{terminal.badge('OK')} Skills from {skill['source']}: already installed")
             continue
         declared = skill.get("ompEnvironment", {})
@@ -158,7 +148,7 @@ def reconcile_skills(
         try:
             label = f"Reconcile skills from {skill['source']}"
             if runner.planning:
-                action = "Refresh" if refresh else "Install or refresh"
+                action = "Refresh" if update_skills else "Install or refresh"
                 label = f"{action} {', '.join(skill.get('skills', ['*']))} from {skill['source']}"
             runner.run(skill_command(skill), label)
         finally:

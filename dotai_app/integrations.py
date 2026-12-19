@@ -135,7 +135,7 @@ def add_integration(args: argparse.Namespace, manifest: dict[str, Any], path: Pa
         backup = manifests.write_manifest(path, manifest, backup=path.exists())
         if backup is not None:
             terminal.say(f"{terminal.badge('OK')} Manifest backup written to {backup}")
-    terminal.say(f"{terminal.badge('OK')} Added {kind} to {path}. Run 'dotai sync' or 'dotai install' to apply it.")
+    terminal.say(f"{terminal.badge('OK')} Added {kind} to {path}. Run 'dotai apply' to install it.")
     return 0
 
 
@@ -256,9 +256,8 @@ def remove_integration(
 
 
 COMMAND_SECTIONS: dict[str, tuple[str, ...]] = {
-    "install": ("packages", "extensions", "skills", "plugins", "mcp"),
+    "apply": ("packages", "extensions", "skills", "plugins", "mcp"),
     "update": ("packages", "extensions", "skills", "plugins", "mcp"),
-    "sync": ("extensions", "skills", "plugins", "mcp"),
     "status": ("packages", "skills", "plugins", "extensions", "routing", "mcp"),
 }
 

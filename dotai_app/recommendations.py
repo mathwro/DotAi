@@ -83,23 +83,6 @@ def apply_recommended_skill_changes(
     return updated, accepted
 
 
-def print_recommended_skill_notice(manifest: dict[str, Any], manifest_path: Path) -> None:
-    _, changes, conflicts = recommended_skill_plan(manifest, manifest_path)
-    if not changes and not conflicts:
-        return
-    if changes:
-        terminal.say(terminal.heading("Available recommended skill changes (not applied):"))
-        for change in changes:
-            skill = change["after"] if change["after"] is not None else change["before"]
-            selections = ", ".join(skill.get("skills", ["*"]))
-            terminal.say(f"  {change['kind'].capitalize()} {change['source']} ({selections})")
-    for source in conflicts:
-        terminal.say(f"{terminal.badge('DRIFT')} Recommended source {source}: local entry differs; preserving it")
-    terminal.say("Review with sync --recommended-skills --dry-run; apply with sync --recommended-skills.")
-    if conflicts:
-        terminal.say("Add --enforce to explicitly adopt recommendations for locally differing sources.")
-
-
 def _apply_skill_changes(
     manifest: dict[str, Any], manifest_path: Path, runner: runtime.Runner,
     managed: list[dict[str, Any]], selected: list[dict[str, Any]],
@@ -158,7 +141,7 @@ def review_recommended_skills(
                     return manifest, managed
                 managed, changes, conflicts = recommended_skill_plan(manifest, manifest_path, enforce)
             else:
-                terminal.say(f"{terminal.badge('INACTIVE')} Preserving user-owned skills; skipping their installation during enforced sync.")
+                terminal.say(f"{terminal.badge('INACTIVE')} Preserving user-owned skills.")
     for source in conflicts:
         terminal.say(f"{terminal.badge('DRIFT')} Recommended source {source}: local entry was modified; preserving it")
     if not changes:
@@ -427,7 +410,7 @@ def _conflict_label(section: str, item_id: str) -> str:
     return f"Recommended OMP extension {item_id}"
 
 
-def print_recommended_stack_notice(manifest: dict[str, Any], manifest_path: Path, mode: str) -> None:
+def print_recommended_stack_notice(manifest: dict[str, Any], manifest_path: Path) -> None:
     if not manifests.EXAMPLE_MANIFEST.is_file():
         return
     _, changes, conflicts = recommended_stack_plan(manifest, manifest_path)
@@ -439,7 +422,7 @@ def print_recommended_stack_notice(manifest: dict[str, Any], manifest_path: Path
             terminal.say(f"  {change['kind'].capitalize()} {_change_label(change)}")
     for section, item_id in conflicts:
         terminal.say(f"{terminal.badge('DRIFT')} {_conflict_label(section, item_id)}: local entry differs; preserving it")
-    terminal.say(f"Review with {mode} --recommended --dry-run; apply with {mode} --recommended.")
+    terminal.say("Preview with 'dotai recommendations'; adopt with 'dotai recommendations apply'.")
     if conflicts:
         terminal.say("Add --enforce to explicitly adopt recommendations for locally differing entries.")
 
@@ -449,7 +432,6 @@ def review_recommended_stack(
     manifest_path: Path,
     runner: runtime.Runner,
     enforce: bool = False,
-    mode: str = "update",
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
     baseline, changes, conflicts = recommended_stack_plan(manifest, manifest_path, enforce)
     stack_only = {
@@ -519,9 +501,4 @@ def review_recommended_stack(
     if not runner.dry_run:
         app_state.save_managed_recommendations(manifest_path, accepted["skills"])
         app_state.save_managed_stack_baseline(manifest_path, accepted_stack)
-    if mode == "sync" and any(change["section"] == "packages" for change in selected):
-        terminal.say(
-            f"{terminal.badge('INACTIVE')} Package entries changed; sync skips package commands. "
-            "Run 'dotai install' or 'dotai update' to apply package changes."
-        )
     return updated, accepted["skills"], accepted_stack

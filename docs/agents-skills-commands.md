@@ -119,7 +119,7 @@ Default native locations are:
 
 OMP also discovers universal skills in `.agents/skills/` and `~/.agents/skills/`, used by this repository's [project skill recommendations](project-skills.md) and global skill installation respectively. Native user paths can change with profiles and configuration-directory overrides. Prefer project scope for repository-specific knowledge and personal scope for methods intended across repositories.
 
-DotAi's `add skill` and `sync` manage declared user-global skills; they are not a generic installer for the native agent and command files above. See [Extending the stack](extending.md) for managed integrations.
+DotAi's `add skill` and `apply` manage declared user-global skills; they are not a generic installer for the native agent and command files above. See [Extending the stack](extending.md) for managed integrations.
 
 Preserve these boundaries regardless of the chosen mechanism:
 

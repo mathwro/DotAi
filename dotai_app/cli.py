@@ -33,60 +33,21 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     plan = sub.add_parser("plan", help="Preview the stack without writing files or applying changes")
     plan.add_argument(
-        "operation", nargs="?", choices=("install", "update", "sync"), default="update",
-        help="Operation to preview (default: update)",
+        "operation", nargs="?", choices=("apply", "update"), default="apply",
+        help="Operation to preview (default: apply)",
     )
-    install = sub.add_parser("install", help="Install missing components and synchronize configuration")
-    install.add_argument("--force", action="store_true", help="Reinstall components already present")
-    install.add_argument("--dry-run", action="store_true", help="Print actions without changing the machine")
-    install.add_argument(
-        "--recommended",
-        action="store_true",
-        help="Review repository-recommended baseline additions, updates, and removals",
-    )
-    install.add_argument(
-        "--enforce",
-        action="store_true",
-        help="Propose exact baseline entries for locally differing recommended items",
-    )
-    update = sub.add_parser("update", help="Update core components, refresh declared skills, and synchronize configuration")
-    update.add_argument("--dry-run", action="store_true")
-    update.add_argument(
-        "--include-dependencies",
-        action="store_true",
-        help="Also update installed packages marked as dependencies",
-    )
-    update.add_argument(
-        "--recommended",
-        action="store_true",
-        help="Review repository-recommended baseline additions, updates, and removals",
-    )
-    update.add_argument(
-        "--enforce",
-        action="store_true",
-        help="Propose exact baseline entries for locally differing recommended items",
-    )
-    sync = sub.add_parser("sync", help="Synchronize skills, plugins, and MCP configuration")
-    sync.add_argument("--dry-run", action="store_true")
-    sync.add_argument("--update-skills", action="store_true", help="Refresh already installed skills")
-    sync.add_argument(
-        "--recommended",
-        action="store_true",
-        help="Review repository-recommended baseline additions, updates, and removals",
-    )
-    sync.add_argument(
-        "--recommended-skills",
-        action="store_true",
-        help="Review repository-recommended skill additions, updates, and removals",
-    )
-    sync.add_argument(
-        "--enforce",
-        action="store_true",
-        help="Enforce exact recommendations (and offer user-skill cleanup with --recommended-skills)",
-    )
-    for command, sections in (
-        (plan, "update"), (install, "install"), (update, "update"), (sync, "sync"),
-    ):
+    apply = sub.add_parser("apply", help="Install missing tools and synchronize your declared stack")
+    apply.add_argument("--force", action="store_true", help="Reinstall present tools and refresh skills")
+    apply.add_argument("--update-skills", action="store_true", help="Refresh already installed skills")
+    update = sub.add_parser("update", help="Update core tools and refresh skills and integrations")
+    update.add_argument("--include-dependencies", action="store_true", help="Also update installed dependencies")
+    recommendations = sub.add_parser("recommendations", help="Preview or adopt changes to the curated stack")
+    recommendations.add_argument("action", nargs="?", choices=("apply",), help="Review and adopt selected changes")
+    recommendations.add_argument("--only", choices=("skills",), help="Review skill recommendations only")
+    recommendations.add_argument("--enforce", action="store_true", help="Include local differences; with --only skills, offer cleanup separately")
+    for command, sections in ((plan, "apply"), (apply, "apply"), (update, "update")):
+        if command is not plan:
+            command.add_argument("--dry-run", action="store_true", help="Preview without applying changes")
         command.add_argument(
             "--only", dest="only_sections", action="append", choices=integrations.COMMAND_SECTIONS[sections],
             help="Restrict execution to selected stack sections; repeatable",
@@ -223,20 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     is_scoped = bool(only_sections or targets)
     planning = args.command == "plan"
     mode = args.operation if planning else args.command
-    if planning and only_sections and not set(only_sections).issubset(integrations.COMMAND_SECTIONS[mode]):
-        parser.error(f"--only must select a section supported by {mode}")
-    if is_scoped and (
-        getattr(args, "recommended", False)
-        or getattr(args, "recommended_skills", False)
-        or getattr(args, "enforce", False)
-    ):
-        parser.error("--only and --target cannot be combined with --recommended, --recommended-skills, or --enforce")
-    if args.command == "sync" and args.recommended and args.recommended_skills:
-        parser.error("--recommended and --recommended-skills cannot be combined")
-    if args.command == "sync" and args.enforce and not (args.recommended or args.recommended_skills):
-        parser.error("--enforce requires --recommended or --recommended-skills")
-    if args.command in {"install", "update"} and args.enforce and not args.recommended:
-        parser.error("--enforce requires --recommended")
+    preview = planning or (args.command == "recommendations" and not args.action)
     terminal.configure_color(args.color)
     if args.platform:
         os.environ["DOTAI_PLATFORM"] = args.platform
@@ -262,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         source = args.manifest
-        if planning:
+        if preview:
             if not source.exists() and source.resolve() == manifests.DEFAULT_MANIFEST.resolve():
                 source = manifests.EXAMPLE_MANIFEST
                 terminal.say(f"Using {source.name} without creating {args.manifest}.")
@@ -281,7 +229,25 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, runtime.DotAiError) as exc:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
-    runner = runtime.Runner(platform_name, getattr(args, "dry_run", False), args.verbose, planning=planning)
+    runner = runtime.Runner(platform_name, preview or getattr(args, "dry_run", False), args.verbose, planning=planning)
+    if args.command == "recommendations":
+        try:
+            if args.only == "skills":
+                updated, _ = skill_recommendations.review_recommended_skills(manifest, args.manifest, runner, args.enforce)
+            else:
+                updated, _, _ = skill_recommendations.review_recommended_stack(manifest, args.manifest, runner, args.enforce)
+        except (OSError, runtime.DotAiError) as exc:
+            terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
+            return 2
+        if runner.failures:
+            return 1
+        if updated != manifest:
+            if preview:
+                options = (" --only skills" if args.only else "") + (" --enforce" if args.enforce else "")
+                runner.say(f"Review with 'dotai recommendations apply{options}'.")
+            else:
+                runner.say("Run 'dotai plan' to preview and 'dotai apply' to install the selected changes.")
+        return 0
     if args.command == "remove":
         try:
             return integrations.remove_integration(args, manifest, args.manifest, runner)
@@ -320,77 +286,27 @@ def main(argv: list[str] | None = None) -> int:
                 name: server for name, server in manifest["mcp"]["servers"].items() if name not in selected
             }
         manifest = scoped_manifest
-    if args.command in {"install", "status", "sync"}:
+    if args.command in {"apply", "status"}:
         releases.print_release_notice(persist_cache=not runner.dry_run)
     if args.command == "status":
         return 0 if health.print_status(manifest, runner, sections=active_sections) else 1
     if args.command == "doctor":
         return 0 if health.doctor(manifest, runner) else 1
-    managed_skills = None
-    managed_baseline = None
-    refresh_sources: set[str] = set()
     if planning:
         runner.say(terminal.heading(f"Plan: {mode} on {runner.platform}"))
-    if mode == "update" and (active_sections is None or "skills" in active_sections):
-        skill_manager.print_legacy_skill_notice(manifest)
-    if getattr(args, "recommended", False):
-        try:
-            old_skills = manifest["skills"]
-            manifest, managed_skills, managed_baseline = skill_recommendations.review_recommended_stack(
-                manifest, args.manifest, runner, args.enforce, mode=args.command
-            )
-            if runner.failures:
-                return 1
-            previous = {skill["source"]: skill for skill in old_skills}
-            refresh_sources = {
-                skill["source"] for skill in manifest["skills"]
-                if previous.get(skill["source"]) != skill
-            }
-        except (OSError, runtime.DotAiError) as exc:
-            terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
-            return 2
-    elif mode == "sync":
-        if not getattr(args, "recommended_skills", False):
-            if not is_scoped:
-                try:
-                    skill_recommendations.print_recommended_skill_notice(manifest, args.manifest)
-                except (OSError, runtime.DotAiError) as exc:
-                    terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
-                    return 2
-        else:
+        if not is_scoped:
             try:
-                old_skills = manifest["skills"]
-                manifest, managed_skills = skill_recommendations.review_recommended_skills(
-                    manifest, args.manifest, runner, args.enforce
-                )
-                if runner.failures:
-                    return 1
-                previous = {skill["source"]: skill for skill in old_skills}
-                refresh_sources = {
-                    skill["source"] for skill in manifest["skills"]
-                    if previous.get(skill["source"]) != skill
-                }
+                skill_recommendations.print_recommended_stack_notice(manifest, args.manifest)
             except (OSError, runtime.DotAiError) as exc:
                 terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
                 return 2
-    elif mode in {"install", "update"} and not is_scoped:
-        try:
-            skill_recommendations.print_recommended_stack_notice(manifest, args.manifest, mode)
-        except (OSError, runtime.DotAiError) as exc:
-            terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
-            return 2
+    if mode == "update" and (active_sections is None or "skills" in active_sections):
+        skill_manager.print_legacy_skill_notice(manifest)
     return reconciliation.reconcile(
-        manifest,
-        args.manifest,
-        runner,
-        mode,
-        getattr(args, "force", False),
-        getattr(args, "include_dependencies", False),
-        managed_skills=managed_skills,
+        manifest, args.manifest, runner, mode,
+        force=getattr(args, "force", False),
+        include_dependencies=getattr(args, "include_dependencies", False),
         update_skills=getattr(args, "update_skills", False),
-        recommended_only=getattr(args, "recommended_skills", False) and args.enforce,
-        refresh_sources=refresh_sources,
-        managed_baseline=managed_baseline,
         active_sections=active_sections,
         preserve_skill_env=preserve_skill_env,
         unselected_mcp_servers=unselected_mcp_servers,

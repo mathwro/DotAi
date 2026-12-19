@@ -248,12 +248,8 @@ class SkillEnvironmentTests(unittest.TestCase):
     def test_selective_sync_retains_inactive_defaults_without_applying_new_inactive_declarations(self):
         self.write_env(BEGIN + b"OLD_SETTING=keep\n" + END)
         active = self.selected(environment={"DISABLE_TELEMETRY": "1"})
-        inactive = self.selected("owner/inactive", {"NEW_INACTIVE": "ignored"})
-        with (
-            mock.patch.object(manifests, "load_manifest", return_value={"skills": [active]}),
-            mock.patch.object(skills, "skill_command", side_effect=self.installer),
-        ):
-            runner = self.reconcile([active, inactive], recommended_only=True)
+        with mock.patch.object(skills, "skill_command", side_effect=self.installer):
+            runner = self.reconcile([active], preserve_existing_env=True)
         self.assertEqual(self.target.read_bytes(), BEGIN + b"DISABLE_TELEMETRY=1\nOLD_SETTING=keep\n" + END)
         self.assertEqual([record["source"] for record in self.children()], ["owner/privacy"])
         self.assertEqual(runner.failures, [])
