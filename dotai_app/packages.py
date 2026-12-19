@@ -104,7 +104,7 @@ def _ensure_prerequisite_manager(runner: runtime.Runner, manager: dict[str, Any]
         return False
     return True
 
-def _run_probe(runner: runtime.Runner, command: Any) -> tuple[bool, str, str]:
+def _run_probe(runner: runtime.Runner, command: Any, *, exit_only: bool = False) -> tuple[bool, str, str]:
     if not command:
         return False, "", ""
     runner.secrets.update(terminal.credential_values(runner.env))
@@ -113,8 +113,10 @@ def _run_probe(runner: runtime.Runner, command: Any) -> tuple[bool, str, str]:
         result = subprocess.run(
             runner.argv(command), env=runner.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
         )
-        stdout = (result.stdout or b"").decode("utf-8").strip()
-        stderr = (result.stderr or b"").decode("utf-8").strip()
+        # Verification without a minimum version has always depended on exit status alone.
+        errors = "replace" if exit_only else "strict"
+        stdout = (result.stdout or b"").decode("utf-8", errors=errors).strip()
+        stderr = (result.stderr or b"").decode("utf-8", errors=errors).strip()
     except (OSError, UnicodeError) as exc:
         if runner.verbose:
             runner.say(f"  probe: {runner.display_command(command)}: {terminal.diagnostic(str(exc), runner.secrets)}")
@@ -146,17 +148,22 @@ def _evaluate_minimum_version(
     return actual_parts >= minimum_parts, True, output
 
 
-def probe_package(package: dict[str, Any], runner: runtime.Runner) -> tuple[bool, bool, str]:
+def _probe_package(
+    package: dict[str, Any], runner: runtime.Runner, *, verify: bool = False,
+) -> tuple[bool, bool, str, str]:
+    """Return health, presence, status detail and diagnostic output from one check."""
     command = runtime.selected(package.get("check", []), runner.platform)
     if "minimumVersion" in package:
         if not (isinstance(package["minimumVersion"], str) and manifests.VERSION_MINIMUM_PATTERN.fullmatch(package["minimumVersion"])) or not command:
-            return False, False, "not found"
+            return False, False, "not found", ""
         succeeded, stdout, stderr = _run_probe(runner, command)
-        return _evaluate_minimum_version(package["minimumVersion"], succeeded, stdout, stderr)
-    succeeded, stdout, _ = _run_probe(runner, command)
-    if not succeeded:
-        return False, False, "not found"
-    return True, True, stdout
+        return (*_evaluate_minimum_version(package["minimumVersion"], succeeded, stdout, stderr), stderr or stdout)
+    succeeded, stdout, stderr = _run_probe(runner, command, exit_only=verify)
+    return succeeded, succeeded, stdout if succeeded else "not found", stderr or stdout
+
+
+def probe_package(package: dict[str, Any], runner: runtime.Runner) -> tuple[bool, bool, str]:
+    return _probe_package(package, runner)[:3]
 
 
 def package_version_check(package: dict[str, Any], runner: runtime.Runner, command: Any) -> tuple[bool, str]:
@@ -175,7 +182,28 @@ def package_check(package: dict[str, Any], runner: runtime.Runner) -> bool:
     return bool(command) and runner.succeeds(command)
 
 
-_DEFAULT_PACKAGE_CHECK = package_check
+def _observed_version(detail: str, diagnostic: str, runner: runtime.Runner) -> str | None:
+    for stream in (detail, diagnostic):
+        # A bare 1.2 is a version, but numbers inside protocol payloads aren't.
+        if "{" in stream or "[" in stream or stream.startswith('"'):
+            stream = terminal.omit_structured(stream)
+        match = PACKAGE_VERSION_PATTERN.search(terminal.redact(stream, runner.secrets))
+        if match:
+            return match.group().removeprefix("v")
+        if detail is diagnostic:
+            break
+    return None
+
+
+def _update_result(name: str, present: bool, before: str | None, after: str | None) -> str:
+    if not present:
+        return f"Installed: {name}" + (f" {after}" if after else "")
+    if not before or not after:
+        return f"Checked: {name} (version unknown)"
+    if before == after or before + ".0" == after or before == after + ".0":
+        return f"Unchanged: {name} {after}"
+    return f"Updated: {name} {before} -> {after}"
+
 
 def reconcile_packages(
     manifest: dict[str, Any],
@@ -186,24 +214,18 @@ def reconcile_packages(
 ) -> None:
     manager = _PREREQUISITE_MANAGERS.get(runner.platform)
     manager_ready: bool | None = None
+    reporting = mode == "update" and not runner.dry_run
     for package in manifest["packages"]:
         name = package["name"]
-        if package_check is _DEFAULT_PACKAGE_CHECK:
-            installed, present, version = probe_package(package, runner)
-        else:
-            version = ""
-            installed = package_check(package, runner)
-            check_command = runtime.selected(package.get("check", []), runner.platform)
-            present = installed or (
-                "minimumVersion" in package and bool(check_command) and runner.succeeds(check_command)
-            )
-        if (
-            mode == "update"
-            and present
-            and package.get("updateGroup", "core") == "dependency"
-            and not include_dependencies
-        ):
-            if runner.planning and not installed:
+        failures_before = len(runner.failures)
+        blocked = False
+        installed, present, version, diagnostic = _probe_package(package, runner)
+        dependency = package.get("updateGroup") == "dependency"
+        skipped = mode == "update" and present and dependency and not include_dependencies
+        if skipped:
+            if reporting:
+                runner.update_results.append(f"Skipped dependency: {name}")
+            if not installed and (runner.planning or reporting):
                 runner.say(f"{terminal.badge('DRIFT')} {name}: dependency update skipped; minimum {package['minimumVersion']} not verified (use --include-dependencies)")
             else:
                 runner.say(f"{terminal.badge('OK')} {name}: dependency update skipped (use --include-dependencies)")
@@ -217,9 +239,10 @@ def reconcile_packages(
             elif not steps:
                 runner.failures.append(f"{name}: no {operation} commands for {runner.platform}")
                 runner.say(f"{terminal.badge('FAIL')} {name}: unsupported platform {runner.platform}")
+                if reporting:
+                    runner.update_failed("packages", name, dependency=dependency)
                 continue
             else:
-                skip_steps = False
                 if manager is not None and _steps_use_command(steps, manager["binary"]):
                     if manager_ready is None:
                         manager_ready = _ensure_prerequisite_manager(runner, manager)
@@ -227,9 +250,11 @@ def reconcile_packages(
                         badge = "MISSING" if not present else "FAIL"
                         runner.say(f"{terminal.badge(badge)} {name}: {operation} skipped ({manager['name']} unavailable)")
                         if not present:
+                            if reporting:
+                                runner.update_failed("packages", name, dependency=dependency)
                             continue
-                        skip_steps = True
-                if not skip_steps:
+                        blocked = True
+                if not blocked:
                     label = f"Check/update {name}" if operation == "update" else f"Install {name}"
                     if runner.planning and not present:
                         label += " (not detected)"
@@ -242,11 +267,25 @@ def reconcile_packages(
             configure_steps = runtime.selected(package["configure"], runner.platform)
             if manager is None or manager_ready is not False or not _steps_use_command(configure_steps, manager["binary"]):
                 runtime.run_steps(configure_steps, runner, f"Configure {name}")
-        if not runner.dry_run and not package_check(package, runner):
-            _, stdout, stderr = _run_probe(runner, runtime.selected(package.get("check", []), runner.platform))
+            else:
+                blocked = True
+        if runner.dry_run:
+            continue
+        healthy, detected, final, cause = _probe_package(package, runner, verify=True)
+        if not healthy:
+            if detected:
+                current = _observed_version(final, cause, runner) or "unknown"
+                cause = f"minimum {package['minimumVersion']} not verified (current {current})"
             cause = terminal.diagnostic(
-                stderr or stdout or "no output captured, or the command could not start", runner.secrets, limit=400, lines=3
+                cause or "no output captured, or the command could not start", runner.secrets, limit=400, lines=3
             )
             runner.failures.append(f"{name}: verification command failed after reconciliation: {cause}")
             runner.say(f"{terminal.badge('FAIL')} {name}: verification failed: {cause}")
             runner.say("  Next step: Run the check command directly or retry with --verbose for sanitized diagnostics.")
+        if reporting:
+            if blocked or len(runner.failures) > failures_before:
+                runner.update_failed("packages", name, dependency=dependency and (include_dependencies or not healthy))
+            elif not skipped:
+                before = _observed_version(version, diagnostic, runner) if present else None
+                after = _observed_version(final, cause, runner)
+                runner.update_results.append(_update_result(name, present, before, after))

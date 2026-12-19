@@ -28,6 +28,7 @@ The Python entry point, manifests, and schema stay at the repository root becaus
 | `runtime.py` | Repository/home/state paths, platform selection, shared errors, external command execution, and operation output |
 | `terminal.py` | Color policy, headings, status badges, credential redaction, and safe display formatting |
 | `releases.py` | Application version and best-effort release notices |
+| `self_update.py` | Verify publication and fast-forward an eligible checkout to the selected release |
 | `manifest.py` | Manifest validation, initialization, backups, and safe JSON writes |
 | `integrations.py` | Parse, persist, remove, and scope declared integrations (`add`, `remove`, `--only`, `--target`) |
 | `packages.py` | Package presence, minimum versions, and install/update decisions |
@@ -52,7 +53,7 @@ DotAi owns normal command output: report the operation rather than echoing comma
 
 String commands run through `/bin/sh -c` or, on Windows, PowerShell. List commands run without a shell; on Windows, `Runner.argv` resolves the executable against the runner's `PATH` and `PATHEXT` because `CreateProcess` would otherwise miss script shims such as Scoop's `scoop.cmd` and npm's `npx.cmd`. A missing list-command executable fails as `command not found: <name>`.
 
-Normal failures include the operation, nonzero exit code, a bounded sanitized cause (stderr preferred), and a next step; package verification failures rerun the check probe to report its cause the same way. Optional failures do not enter the required-failure list but are still reported as failures. `--verbose` adds sanitized command descriptions and the last 12 lines/2,000 characters of detail per diagnostic stream, with a truncation marker when needed. Output diagnostics and failure causes keep their tail because tracebacks and most tool errors end with the cause; command descriptions keep their head. JSON responses and structured configuration arguments are omitted rather than dumped. Sanitization precedes truncation and never rewrites the returned protocol. Raw probe stdout remains internal; verbose probe diagnostics follow the same rules without recording a mutation or required failure.
+Normal failures include the operation, nonzero exit code, a bounded sanitized cause (stderr preferred), and a next step; package verification failures report the cause from the final probe. Optional failures do not enter the required-failure list but are still reported as failures. `--verbose` adds sanitized command descriptions and the last 12 lines/2,000 characters of detail per diagnostic stream, with a truncation marker when needed. Output diagnostics and failure causes keep their tail because tracebacks and most tool errors end with the cause; command descriptions keep their head. JSON responses and structured configuration arguments are omitted rather than dumped. Sanitization precedes truncation and never rewrites the returned protocol. Raw probe stdout remains internal; verbose probe diagnostics follow the same rules without recording a mutation or required failure.
 
 Redaction covers known secret-bearing environment values, credential flags/assignments, header/environment arguments, authorization/cookie headers, and URL passwords. It is protection for known credentials and recognizable syntax, not a guarantee to discover arbitrary unlabeled secrets. Tests generate synthetic credential values at runtime rather than storing credential-like fixtures.
 
@@ -115,7 +116,7 @@ From **Actions → Prepare release → Run workflow**, select `main` and **patch
 
 The workflow increments `VERSION` in `dotai_app/releases.py` and drafts `RELEASE_NOTES.md` from first-parent history since the latest published tag. If Actions cannot create PRs, use the comparison link in the run summary. Edit the **file on the release branch**, not just the PR description: correct the suggested categories, remove internal changes and explain what existing users need to do. Approve CI runs if GitHub prompts you.
 
-Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit or squash. After the merged commit passes the test matrix and coverage job, **Tests** tags that exact commit and publishes the reviewed notes. Ordinary pushes do not publish. If publication fails, resolve the reported problem and rerun the failed job; it can reuse a matching tag but never moves one.
+Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit or squash. After the merged commit passes the test matrix and coverage job, **Tests** tags that exact commit, publishes the reviewed notes and fast-forwards `stable` to it. Do not merge development work into `stable`: it is the installation channel, not a second development branch. Ordinary pushes do not publish. If publication fails, resolve the reported problem and rerun the failed job; it can reuse a matching tag but never moves one.
 
 ### Upstream drift check
 

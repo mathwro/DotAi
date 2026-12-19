@@ -123,12 +123,15 @@ def declared_skill_environment(
 
 def reconcile_skills(
     manifest: dict[str, Any], runner: runtime.Runner, *, update_skills: bool = False,
-    preserve_existing_env: bool = False,
+    preserve_existing_env: bool = False, report_update: bool = False,
 ) -> None:
     environment = declared_skill_environment(manifest, runner)
     if environment is None or not omp_config.reconcile_skill_environment(
         environment, runner, preserve_existing=preserve_existing_env
     ):
+        if report_update:
+            skills = manifest["skills"]
+            runner.update_failed("skills", skills[0]["source"] if len(skills) == 1 else None)
         return
     xdg_state = os.environ.get("XDG_STATE_HOME")
     lock_path = Path(xdg_state) / "skills" / ".skill-lock.json" if xdg_state else runtime.home_dir() / ".agents" / ".skill-lock.json"
@@ -150,7 +153,12 @@ def reconcile_skills(
             if runner.planning:
                 action = "Refresh" if update_skills else "Install or refresh"
                 label = f"{action} {', '.join(skill.get('skills', ['*']))} from {skill['source']}"
-            runner.run(skill_command(skill), label)
+            result = runner.run(skill_command(skill), label)
+            if report_update:
+                if result is not None and result.returncode == 0:
+                    runner.update_results.append(f"Refreshed skills: {skill['source']}")
+                else:
+                    runner.update_failed("skills", skill["source"])
         finally:
             for name, value in previous.items():
                 if value is None:

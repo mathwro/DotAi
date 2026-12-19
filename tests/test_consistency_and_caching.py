@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import io
 import json
 import os
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
-from dotai_app import cli, integrations, manifest as manifests, releases, runtime, terminal
+from dotai_app import cli, integrations, manifest as manifests, releases, runtime, state, terminal
 
 
 def minimal_manifest() -> dict:
@@ -270,6 +271,141 @@ class ConsistencyAndCachingTests(unittest.TestCase):
         say_mock.assert_called_once()
         self.assertIn("1.1.0", say_mock.call_args.args[0])
         fetch.assert_called_once()
+
+    def status(self, *scope: str, expected: int = 0) -> str:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.main(["--manifest", str(self.path), "--color", "never", "status", *scope])
+        self.assertEqual(code, expected, out.getvalue())
+        return out.getvalue()
+
+    def test_status_reuses_one_release_check_and_limits_maintenance_to_the_full_stack(self) -> None:
+        self.path.write_text(json.dumps(minimal_manifest()), encoding="utf-8")
+        with (
+            mock.patch.object(manifests, "EXAMPLE_MANIFEST", self.path),
+            mock.patch.object(releases, "VERSION", "1.9.0"),
+            mock.patch.object(releases, "latest_release_version", side_effect=[None, "1.9.0", "1.10.0"]),
+        ):
+            scoped = self.status("--only", "mcp")
+            self.assertNotIn("Maintenance:", scoped)
+            self.assertNotIn("Summary:", scoped)
+            offline = self.status()
+            self.assertIn("release check unavailable", offline)
+            self.assertNotIn("current", offline)
+            current = self.status()
+            self.assertIn("1.9.0 is current", current)
+            self.assertNotIn("[UPDATE]", current)
+            self.assertIn("1.9.0 is current", self.status())
+            (self.state_dir / "release-check.json").unlink()
+            newer = self.status()
+            self.assertLess(newer.index("Maintenance:"), newer.index("Packages:"))
+            self.assertIn("[UPDATE] DotAi 1.10.0", newer)
+            self.assertIn(str(self.path), newer)
+            self.assertIn(" update", newer)
+            self.assertNotIn("pull the repository", newer)
+            self.assertIn("All managed components are healthy", newer)
+            with mock.patch.dict(os.environ, {"DOTAI_NO_UPDATE_CHECK": "true"}):
+                disabled = self.status()
+                self.assertIn("release checks disabled", disabled)
+                self.assertNotIn("1.10.0", disabled)
+
+    def test_status_counts_actionable_local_recommendations_not_conflicts_or_upstream(self) -> None:
+        local = minimal_manifest()
+        package = {"name": "Tool", "check": [sys.executable, "--version"], "install": {}}
+        local["packages"] = [package]
+        self.path.write_text(json.dumps(local), encoding="utf-8")
+        baseline = minimal_manifest()
+        baseline["packages"] = [{**package, "minimumVersion": "3.10"}]
+        baseline["skills"] = [{"source": "owner/new"}]
+        baseline["ompExtensions"] = ["~/new.ts"]
+        example = self.root / "example.json"
+        example.write_text(json.dumps(baseline), encoding="utf-8")
+        with (
+            mock.patch.object(manifests, "EXAMPLE_MANIFEST", example),
+            mock.patch.dict(os.environ, {"DOTAI_NO_UPDATE_CHECK": "1"}),
+        ):
+            pending = self.status()
+            self.assertIn("2 curated recommendations", pending)
+            self.assertIn("local checkout", pending)
+            self.assertIn("1 package", pending)
+            self.assertIn(" update", pending)
+            example.write_bytes(b"\xff")
+            self.assertIn("recommendations unavailable", self.status())
+        self.assertFalse(self.state_dir.exists())
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), local)
+
+    def test_status_distinguishes_unverified_dependency_versions_from_missing_packages(self) -> None:
+        manifest = minimal_manifest()
+        package = {"minimumVersion": "2.0", "updateGroup": "dependency", "install": {}}
+        manifest["packages"] = [
+            {**package, "name": "Test CLI", "check": [sys.executable, "-c", "print('unknown')"]},
+            {**package, "name": "Absent", "check": [str(self.root / "absent")]},
+        ]
+        self.path.write_text(json.dumps(manifest), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"DOTAI_NO_UPDATE_CHECK": "1"}):
+            result = self.status(expected=1)
+        self.assertIn("[DRIFT] Test CLI:", result)
+        self.assertIn("2.0", result)
+        self.assertIn('update --only packages --target "Test CLI" --include-dependencies', result)
+        self.assertIn("[MISSING] Absent:", result)
+        self.assertIn("apply --only packages --target Absent", result)
+        self.assertIn("2 packages", result)
+        self.assertIn("[FAIL]", result.split("Summary:")[-1])
+
+    def test_doctor_preserves_the_manifest_in_fixes_without_running_maintenance_checks(self) -> None:
+        manifest = minimal_manifest()
+        manifest["packages"] = [{
+            "name": "Absent", "check": [str(self.root / "absent")], "install": {"default": [["install-tool"]]},
+        }]
+        self.path.write_text(json.dumps(manifest), encoding="utf-8")
+        with (
+            mock.patch.object(releases, "latest_release_version", side_effect=AssertionError("network")),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(cli.main(["--manifest", str(self.path), "doctor"]), 1)
+        self.assertNotIn("Maintenance:", out.getvalue())
+        hint = next(line for line in out.getvalue().splitlines() if "apply --only packages" in line)
+        self.assertIn(str(self.path), hint)
+        self.assertIn("--target Absent", hint)
+
+    def test_status_ignores_legacy_last_operation_that_might_have_been_scoped(self) -> None:
+        self.path.write_text(json.dumps(minimal_manifest()), encoding="utf-8")
+        os.environ["DOTAI_NO_UPDATE_CHECK"] = "1"
+        self.state_dir.mkdir()
+        history = {
+            "manifest": str(self.path), "platform": "linux",
+            "lastSuccess": "2025-01-02T03:04:05+00:00", "lastOperation": "update",
+        }
+        (self.state_dir / "state.json").write_text(json.dumps(history), encoding="utf-8")
+        self.assertIn("Last successful full update: not recorded", self.status())
+
+    def test_status_only_dates_successful_full_updates_for_this_manifest_and_platform(self) -> None:
+        self.path.write_text(json.dumps(minimal_manifest()), encoding="utf-8")
+        os.environ["DOTAI_NO_UPDATE_CHECK"] = "1"
+        argv = ["--manifest", str(self.path)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main([*argv, "update", "--only", "mcp"]), 0)
+        self.assertIn("Last successful full update: not recorded", self.status())
+        when = dt.datetime(2025, 6, 11, 12, 30, tzinfo=dt.timezone.utc)
+        with contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(state.dt, "datetime", wraps=dt.datetime) as clock:
+                clock.now.return_value = when
+                self.assertEqual(cli.main([*argv, "update"]), 0)
+            self.assertEqual(cli.main([*argv, "apply"]), 0)
+            self.assertEqual(cli.main([*argv, "update", "--only", "packages"]), 0)
+        self.assertIn("2025-06-11", self.status())
+        with mock.patch.dict(os.environ, {"DOTAI_PLATFORM": "arch"}):
+            self.assertNotIn("2025-06-11", self.status())
+            state.save_state(self.path, runtime.Runner("arch"), "update")
+        other = self.root / "other.json"
+        other.write_bytes(self.path.read_bytes())
+        with mock.patch.object(self, "path", other):
+            self.assertNotIn("2025-06-11", self.status())
+            state.save_state(other, runtime.Runner("linux"), "update")
+        runner = runtime.Runner("linux")
+        runner.failures.append("failed")
+        state.save_state(self.path, runner, "update")
+        state.save_state(self.path, runtime.Runner("linux", dry_run=True), "update")
+        self.assertIn("2025-06-11", self.status())
 
     def test_release_notice_honors_opt_out_even_with_cached_update(self) -> None:
         for opt_out in ("1", "true", "TRUE", " 1 "):

@@ -14,6 +14,7 @@ from . import reconcile as reconciliation
 from . import releases
 from . import routing as model_routing
 from . import runtime
+from . import self_update
 from . import skills as skill_manager
 from . import state as app_state
 from . import terminal
@@ -86,7 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
     register("Check your setup", "validate", "Check your stack manifest for errors")
     apply.add_argument("--force", action="store_true", help="Reinstall present tools and refresh skills")
     apply.add_argument("--update-skills", action="store_true", help="Refresh already installed skills")
-    update = register("Manage your stack", "update", "Update core tools and refresh skills and integrations")
+    update = register(
+        "Manage your stack", "update", "Update your stack and review published DotAi changes",
+        description="Refresh tools, skills and integrations. In a terminal, an unscoped update first offers "
+                    "DotAi releases and curated changes. Scoped and non-interactive runs update only your stack.",
+    )
+    update.add_argument("--stack-only", action="store_true", help="Skip DotAi upgrades and recommendation review")
     update.add_argument("--include-dependencies", action="store_true", help="Also update installed dependencies")
     recommendations = register("Customize your stack", "recommendations", "Review or adopt changes to the curated stack")
     recommendations.add_argument("action", nargs="?", choices=("apply",), help="Review and adopt selected changes")
@@ -277,6 +283,29 @@ def main(argv: list[str] | None = None) -> int:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
     runner = runtime.Runner(platform_name, preview or getattr(args, "dry_run", False), args.verbose, planning=planning)
+    guided = (
+        args.command == "update" and not args.stack_only and not is_scoped and not runner.dry_run
+        and sys.stdin.isatty() and sys.stdout.isatty()
+    )
+    if guided:
+        try:
+            restarted = self_update.offer(args.manifest, runner, sys.argv[1:] if argv is None else argv)
+            if restarted is not None:
+                return restarted
+            if self_update.published_checkout(releases.VERSION):
+                manifest, _, _ = skill_recommendations.review_recommended_stack(
+                    manifest, args.manifest, runner, during_update=True
+                )
+                if runner.failures:
+                    return 1
+            else:
+                runner.say(f"{terminal.badge('INACTIVE')} Skipping curated changes: not a clean published checkout.")
+        except (KeyboardInterrupt, EOFError):
+            runner.say("Update cancelled.")
+            return 1
+        except (OSError, runtime.DotAiError) as exc:
+            runner.say(f"{terminal.badge('FAIL')} Update stopped: {exc}")
+            return 1
     if args.command == "recommendations":
         try:
             if args.only == "skills":
@@ -333,12 +362,15 @@ def main(argv: list[str] | None = None) -> int:
                 name: server for name, server in manifest["mcp"]["servers"].items() if name not in selected
             }
         manifest = scoped_manifest
-    if args.command in {"apply", "status"}:
-        releases.print_release_notice(persist_cache=not runner.dry_run)
+    if args.command == "apply":
+        releases.print_release_notice(
+            persist_cache=not runner.dry_run,
+            manifest_path=args.manifest if args.manifest != manifests.DEFAULT_MANIFEST else None,
+        )
     if args.command == "status":
-        return 0 if health.print_status(manifest, runner, sections=active_sections) else 1
+        return 0 if health.print_status(manifest, runner, sections=active_sections, manifest_path=args.manifest) else 1
     if args.command == "doctor":
-        return 0 if health.doctor(manifest, runner) else 1
+        return 0 if health.doctor(manifest, runner, args.manifest) else 1
     if planning:
         runner.say(terminal.heading(f"Plan: {mode} on {runner.platform}"))
         if not is_scoped:
@@ -357,4 +389,5 @@ def main(argv: list[str] | None = None) -> int:
         active_sections=active_sections,
         preserve_skill_env=preserve_skill_env,
         unselected_mcp_servers=unselected_mcp_servers,
+        guided=guided,
     )

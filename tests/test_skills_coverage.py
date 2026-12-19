@@ -603,7 +603,9 @@ class SkillCoverageTests(unittest.TestCase):
         self.assertEqual(cli.main([*command, "update", "--dry-run"]), 0)
         self.assertEqual({path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}, before_preview)
 
-        self.assertEqual(cli.main([*command, "update"]), 0)
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(cli.main([*command, "update"]), 0)
+        self.assertIn("Refreshed skills: owner/repo", report.getvalue())
         self.assertEqual(target.read_text(), "refreshed by installer")
         for path, content in preserved.items():
             self.assertEqual(path.read_bytes(), content)
@@ -613,7 +615,11 @@ class SkillCoverageTests(unittest.TestCase):
         manifest_before = self.path.read_bytes()
         self.configure(add_fail=True)
 
-        self.assertEqual(cli.main(["--manifest", str(self.path), "update"]), 1)
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(cli.main(["--manifest", str(self.path), "update"]), 1)
+        summary = report.getvalue().partition("Update summary")[2]
+        self.assertNotIn("Refreshed skills:", summary)
+        self.assertIn("--only skills --target owner/repo", summary)
         self.assertEqual(target.read_text(), "# Alpha\n")
         self.assertEqual(self.path.read_bytes(), manifest_before)
         self.assertFalse((self.home / "state" / "state.json").exists())

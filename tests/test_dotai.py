@@ -3416,7 +3416,11 @@ class DotAiTests(unittest.TestCase):
                     ):
                         healthy = health.print_status(manifest, runner)
                     self.assertEqual(healthy, expected)
-                    self.assertIn(f"[{'OK' if expected else 'MISSING'}] RTK:", output.getvalue())
+                    self.assertIn(f"[{'OK' if expected else 'DRIFT'}] RTK:", output.getvalue())
+                    if not expected:
+                        self.assertIn("0.42.9", output.getvalue())
+                        self.assertIn("0.43", output.getvalue())
+                        self.assertIn("update --only packages --target RTK", output.getvalue())
 
     def test_rtk_old_version_updates_while_missing_binary_installs(self) -> None:
         manifest = manifests.load_manifest(ROOT / "stack.example.json")
@@ -3503,45 +3507,35 @@ class DotAiTests(unittest.TestCase):
         manifest["packages"] = [
             {
                 "name": "Core",
-                "check": ["core", "--version"],
+                "check": [sys.executable, "-c", "print('core 1.0')"],
                 "install": {"default": [["core", "install"]]},
                 "update": {"default": [["core", "update"]]},
             },
             {
                 "name": "Dependency",
                 "updateGroup": "dependency",
-                "check": ["dependency", "--version"],
+                "check": [sys.executable, "-c", "print('dependency 1.0')"],
                 "install": {"default": [["dependency", "install"]]},
                 "update": {"default": [["dependency", "update"]]},
             },
         ]
         runner = runtime.Runner("linux", dry_run=True)
         output = io.StringIO()
-        with (
-            mock.patch.object(package_manager, "package_check", return_value=True),
-            contextlib.redirect_stdout(output),
-        ):
+        with contextlib.redirect_stdout(output):
             package_manager.reconcile_packages(manifest, runner, "update")
         plan = output.getvalue()
         self.assertIn("Check/update Core", plan)
         self.assertIn("Dependency: dependency update skipped", plan)
         self.assertNotIn("Check/update Dependency", plan)
 
-        output = io.StringIO()
-        with (
-            mock.patch.object(package_manager, "package_check", side_effect=lambda package, _runner: package["name"] == "Core",),
-            contextlib.redirect_stdout(output),
-        ):
-            package_manager.reconcile_packages(manifest, runner, "update")
-        self.assertIn("Install Dependency", output.getvalue())
-
-        output = io.StringIO()
-        with (
-            mock.patch.object(package_manager, "package_check", return_value=True),
-            contextlib.redirect_stdout(output),
-        ):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
             package_manager.reconcile_packages(manifest, runner, "update", include_dependencies=True)
         self.assertIn("Check/update Dependency", output.getvalue())
+
+        manifest["packages"][1]["check"] = [sys.executable, "-c", "raise SystemExit(1)"]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            package_manager.reconcile_packages(manifest, runner, "update")
+        self.assertIn("Install Dependency", output.getvalue())
 
     def test_update_installs_a_missing_versioned_core_package(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

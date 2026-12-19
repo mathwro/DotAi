@@ -433,6 +433,65 @@ class RuntimeCoverageTests(unittest.TestCase):
                 self.assertIn("RuntimeError: final verification cause", report.getvalue())
                 self.assertIn("RuntimeError: final verification cause", runner.failures[-1])
 
+    def test_update_compares_versions_not_probe_chatter_and_handles_unknown_versions(self) -> None:
+        version = self.home / "version"
+        version.write_text("v1.2.0", encoding="utf-8")
+        check = self.python(
+            f"from pathlib import Path; import sys; print('private chatter'); "
+            f"print(Path({str(version)!r}).read_text(encoding='utf-8'), file=sys.stderr)"
+        )
+        manifest = self.manifest({
+            "name": "Tool", "check": check, "install": {},
+            "update": {"default": [self.marker_command(version, "2.0.0")]},
+        })
+        manifest["packages"].extend([
+            {
+                "name": "Unknown", "install": {},
+                "check": self.python(
+                    "import json; from pathlib import Path; "
+                    "print('v3.0' if Path(r'{home}/new').exists() else json.dumps({'private': '99.12.3'}))"
+                ),
+                "update": [self.marker_command(self.home / "new", "updated")],
+            },
+            {"name": "Dependency", "check": self.python("print('1.0')"), "install": {}, "updateGroup": "dependency"},
+        ])
+        path = self.home / "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            code = reconcile.reconcile(manifest, path, runtime.Runner(self.platform), "update")
+        self.assertEqual(code, 0)
+        text = report.getvalue()
+        self.assertIn("Updated: Tool 1.2.0 -> 2.0.0", text)
+        self.assertIn("Checked: Unknown (version unknown)", text)
+        self.assertNotIn("Unchanged: Unknown", text)
+        self.assertNotIn("Updated: Unknown", text)
+        self.assertNotIn("99.12.3", text)
+        self.assertIn("Skipped dependency: Dependency", text)
+        self.assertNotIn("private chatter", text)
+
+    def test_unhealthy_skipped_dependency_fails_with_scoped_retry_and_no_third_probe(self) -> None:
+        counter = self.home / "probes"
+        check = self.python(
+            f"from pathlib import Path; p = Path({str(counter)!r}); "
+            "p.write_text((p.read_text() if p.exists() else '') + 'x'); print('tool 1.2.0')"
+        )
+        manifest = self.manifest({
+            "name": "Build Tool", "check": check, "minimumVersion": "2.0", "updateGroup": "dependency",
+        })
+        path = self.home / "other stack.json"
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            code = reconcile.reconcile(manifest, path, runtime.Runner(self.platform), "update")
+        self.assertEqual(code, 1)
+        summary = report.getvalue().partition("Update summary")[2]
+        self.assertIn("Skipped dependency: Build Tool", summary)
+        self.assertIn("verification", summary)
+        self.assertIn("--manifest", summary)
+        self.assertIn(str(path), summary)
+        self.assertIn("--only packages", summary)
+        self.assertIn("--target", summary)
+        self.assertIn("--include-dependencies", summary)
+        self.assertEqual(counter.read_text(), "xx")
+
     def test_dry_reconciliation_preserves_files_and_success_state(self) -> None:
         marker = self.home / "not-installed"
         package = {"name": "missing", "check": self.python("import sys; sys.exit(1)"), "install": {"default": [self.marker_command(marker, "wrong")]}}
@@ -440,9 +499,11 @@ class RuntimeCoverageTests(unittest.TestCase):
         path = self.home / "manifest.json"
         path.write_text(json.dumps(manifest), encoding="utf-8")
         runner = runtime.Runner(self.platform, dry_run=True)
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()) as report:
             result = reconcile.reconcile(manifest, path, runner, "update")
         self.assertEqual(result, 0)
+        self.assertNotIn("Update summary", report.getvalue())
+        self.assertNotIn("Installed: missing", report.getvalue())
         self.assertEqual(runner.failures, [])
         self.assertFalse(marker.exists())
         self.assertFalse((self.home / "state").exists())

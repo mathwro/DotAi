@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from . import health
+from . import manifest as manifests
 from . import mcp as mcp_config
 from . import omp as omp_config
 from . import packages as package_manager
@@ -25,7 +27,11 @@ def reconcile(
     active_sections: set[str] | None = None,
     preserve_skill_env: bool = False,
     unselected_mcp_servers: dict[str, Any] | None = None,
+    guided: bool = False,
 ) -> int:
+    reporting = mode == "update" and not runner.dry_run
+    if runner.manifest_path is None and manifest_path != manifests.DEFAULT_MANIFEST:
+        runner.manifest_path = manifest_path
     if active_sections is None or "packages" in active_sections:
         if manifest["packages"]:
             runner.plan_section("Packages")
@@ -33,25 +39,51 @@ def reconcile(
     if active_sections is None or "extensions" in active_sections:
         if manifest.get("ompExtensions"):
             runner.plan_section("OMP extensions")
+        failures_before = len(runner.failures)
         omp_config.reconcile_omp_extensions(manifest, runner)
+        if reporting and manifest.get("ompExtensions"):
+            extensions = manifest["ompExtensions"]
+            if len(runner.failures) > failures_before:
+                runner.update_failed("extensions", extensions[0] if len(extensions) == 1 else None)
+            else:
+                runner.update_results.append("Reconciled: OMP extensions")
     if active_sections is None or "skills" in active_sections:
         if manifest["skills"]:
             runner.plan_section("Skills")
         skill_manager.reconcile_skills(
             manifest, runner, update_skills=mode == "update" or force or update_skills,
-            preserve_existing_env=preserve_skill_env,
+            preserve_existing_env=preserve_skill_env, report_update=reporting,
         )
     if active_sections is None or "plugins" in active_sections:
         if manifest["plugins"] or manifest["marketplaces"]:
             runner.plan_section("Marketplaces and plugins")
+        failures_before = len(runner.failures)
         omp_config.reconcile_plugins(manifest, runner, mode)
+        if reporting and (manifest["plugins"] or manifest["marketplaces"]):
+            if len(runner.failures) > failures_before:
+                plugins, marketplaces = manifest["plugins"], manifest["marketplaces"]
+                target = None
+                if len(plugins) == 1 and len(marketplaces) <= 1:
+                    target = plugins[0]["id"]
+                elif not plugins and len(marketplaces) == 1:
+                    target = marketplaces[0]["name"]
+                runner.update_failed("plugins", target)
+            else:
+                runner.update_results.append("Reconciled: plugin configuration")
     if active_sections is None or "mcp" in active_sections:
         runner.plan_section("MCP")
+        failures_before = len(runner.failures)
         try:
             mcp_config.sync_mcp(manifest, runner, unselected_mcp_servers)
         except (OSError, runtime.DotAiError) as exc:
             runner.failures.append(str(exc))
             runner.say(f"{terminal.badge('FAIL')} MCP: {exc}")
+        if reporting:
+            servers = manifest["mcp"]["servers"]
+            if len(runner.failures) > failures_before:
+                runner.update_failed("mcp", next(iter(servers)) if len(servers) == 1 else None)
+            elif servers:
+                runner.update_results.append("Reconciled: MCP configuration")
     if runner.planning:
         if active_sections is None:
             runner.plan_section("OMP routing (managed separately)")
@@ -64,7 +96,23 @@ def reconcile(
         blocked = f"; blocked by {len(runner.failures)} issue{'s' if len(runner.failures) != 1 else ''}" if runner.failures else ""
         runner.say(f"\n{count} planned step{'s' if count != 1 else ''}{blocked}. No changes applied.")
         return 1 if runner.failures else 0
-    app_state.save_state(manifest_path, runner, mode)
+    if guided and not runner.failures:
+        # Packages already verified their results; routing is a separate opt-in.
+        checks = {"mcp"}
+        if manifest["skills"]:
+            checks.add("skills")
+        if manifest["marketplaces"] or manifest["plugins"]:
+            checks.add("plugins")
+        if manifest.get("ompExtensions"):
+            checks.add("extensions")
+        runner.say(terminal.heading("\nChecking integrations:"))
+        if not health.print_status(manifest, runner, sections=checks, manifest_path=manifest_path):
+            runner.failures.append("Some integrations need attention. Review the checks above before retrying.")
+    app_state.save_state(manifest_path, runner, mode, scoped=active_sections is not None)
+    if reporting and runner.update_results:
+        runner.say(terminal.heading("\nUpdate summary:"))
+        for result in runner.update_results:
+            runner.say(f"  {result}")
     if runner.failures:
         runner.say(f"\n{terminal.styled('Reconciliation failed:', 'red', 'bold')}")
         for failure in runner.failures:

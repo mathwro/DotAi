@@ -68,7 +68,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 2
+          # A fast-forward push must be able to trace ancestry back to the last release.
+          fetch-depth: 0
       - name: Publish only a reviewed release version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,3 +87,6 @@ jobs:
             tail -n +2 RELEASE_NOTES.md > "$RUNNER_TEMP/notes.md"
             gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
           fi
+          # Never move stable before publication or force it backwards on a rerun.
+          gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease' | grep -qx false
+          git push origin "$GITHUB_SHA:refs/heads/stable"

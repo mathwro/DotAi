@@ -13,14 +13,34 @@ from . import omp as omp_config
 from . import runtime
 
 
-def read_state(manifest_path: Path) -> dict[str, Any]:
+def _read_history() -> dict[str, Any]:
     try:
         value = json.loads((runtime.state_dir() / "state.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError, UnicodeError):
         return {}
-    if not isinstance(value, dict) or value.get("manifest") != str(manifest_path.resolve()):
-        return {}
-    return value
+    return value if isinstance(value, dict) else {}
+
+
+def read_state(manifest_path: Path) -> dict[str, Any]:
+    value = _read_history()
+    return value if value.get("manifest") == str(manifest_path.resolve()) else {}
+
+
+def _full_updates() -> dict[str, dict[str, str]]:
+    # Legacy lastOperation cannot distinguish a targeted update from a full one.
+    updates = _read_history().get("lastFullUpdates")
+    return updates if isinstance(updates, dict) else {}
+
+
+def last_full_update(manifest_path: Path, platform: str) -> dt.datetime | None:
+    history = _full_updates().get(os.path.normcase(str(manifest_path.resolve())))
+    if not isinstance(history, dict) or not isinstance(history.get(platform), str):
+        return None
+    try:
+        timestamp = dt.datetime.fromisoformat(history[platform])
+    except ValueError:
+        return None
+    return timestamp if timestamp.tzinfo == dt.timezone.utc else None
 
 
 def valid_skill_list(value: Any) -> bool:
@@ -148,6 +168,8 @@ def save_state(
     operation: str,
     managed_skills: list[dict[str, Any]] | None = None,
     managed_baseline: dict[str, Any] | None = None,
+    *,
+    scoped: bool = False,
 ) -> None:
     if runner.dry_run or runner.failures:
         return
@@ -190,11 +212,20 @@ def save_state(
     save_managed_stack_baseline(manifest_path, managed_baseline)
     directory = runtime.state_dir()
     directory.mkdir(parents=True, exist_ok=True)
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    path = str(manifest_path.resolve())
+    updates = _full_updates()
+    if operation == "update" and not scoped:
+        key = os.path.normcase(path)
+        if not isinstance(updates.get(key), dict):
+            updates[key] = {}
+        updates[key][runner.platform] = now
     value = {
         "lastOperation": operation,
-        "lastSuccess": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "manifest": str(manifest_path.resolve()),
+        "lastSuccess": now,
+        "manifest": path,
         "platform": runner.platform,
+        "lastFullUpdates": updates,
     }
     target = directory / "state.json"
     _write_state_file(target, value)
