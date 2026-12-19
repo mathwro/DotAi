@@ -69,11 +69,19 @@ Backups retain the previous complete file, including any literal credentials alr
 
 Manifest and reconciliation-state writes use temporary files before replacement. A failed copy, write, or replacement preserves the original file and removes newly created incomplete backup or temporary files; a completed backup remains available. An existing backup with the same timestamp is never overwritten. State files are updated individually, not as a multi-file transaction.
 
+## Linux installer verification
+
+On Ubuntu, Arch and WSL, the baseline follows stable releases without pinning application versions:
+
+- **OMP:** DotAi runs the `omp.sh/install` script only if it matches `scripts/install.sh` from the official GitHub repository byte for byte. The installer then verifies OMP's signed release manifest and binary. Updates use `omp update`.
+- **uv:** DotAi downloads `uv-installer.sh` for GitHub's latest stable release and checks its SHA-256 against that release's asset metadata before running it. Updates use `uv self update` with `--include-dependencies` on the DotAi command.
+- **RTK:** Install and update resolve the latest GitHub release once and fetch both `checksums.txt` and the Linux archive (`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-gnu`) from that tag. DotAi checks the archive's SHA-256 before extraction or replacement. Updates skip the download when the installed version is current or newer.
+
+These checks trust the upstream publishers and GitHub. If a download or verification fails, the affected installer stops; retry after any release rollout or GitHub API rate limit clears. No GitHub login is needed. To review and adopt these changes in an existing `stack.json`, run `./dotai.py recommendations apply --enforce`.
+
 ## Managed OMP extensions
 
 RTK 0.43 or newer is configured through `rtk init -g --agent pi`. This creates `~/.pi/agent/extensions/rtk.ts`, which DotAi appends to OMP's global extensions without removing user-configured entries. Restart OMP after the first installation; `./dotai.py status` verifies both registration and source availability.
-
-The Linux RTK commands in `stack.example.json` download the latest GitHub release binary archive (`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-gnu`) and verify its SHA-256 digest against the release's `checksums.txt` before extracting or replacing the binary; updates skip the archive download when the installed version already matches or exceeds the latest release tag. Existing user-owned `stack.json` files never receive baseline changes automatically, and can review and adopt them explicitly with `./dotai.py recommendations apply --enforce`. Windows and macOS continue to use Scoop and Homebrew.
 
 The manifest declares RTK's `minimumVersion` as `0.43`. Package checks compare the command's reported `major.minor[.patch]` version from stdout or stderr; an older installed binary is upgraded, while a missing binary is installed. Status does not silently accept an unsupported or unparseable RTK. Other packages may declare the same optional constraint.
 
