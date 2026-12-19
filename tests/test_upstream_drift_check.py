@@ -535,7 +535,52 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertEqual(report["routing"]["providers"]["openai-codex"]["inStaticCatalog"], False)
         self.assertEqual(report["routing"]["providers"]["openai-codex"]["status"], "UNVERIFIED")
 
+    def bootstrap_sources(self):
+        installer = b"#!/bin/sh\nset -e\n"
+        return {
+            "https://omp.sh/install": installer,
+            "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh": installer,
+            "https://build.stencil.so/api/products/omp/latest/linux-x86_64?channel=stable": b'{"version":"9.1.0"}',
+            "https://build.stencil.so/web/omp/9.1.0/omp-build-manifest.txt": (
+                b"product omp\nversion 9.1.0\nchannel stable\nfile " + b"a" * 64 + b" 123 linux-x86_64 omp-linux-x64\n"
+            ),
+            "https://build.stencil.so/web/omp/9.1.0/omp-build-manifest.txt.sig": b"signature",
+            "https://api.github.com/repos/astral-sh/uv/releases/latest": json.dumps({
+                "assets": [{"name": "uv-installer.sh", "digest": "sha256:" + "f" * 64}]
+            }).encode(),
+        }
+
+    def test_bootstrap_failures_are_reported_without_reading_local_recipes(self) -> None:
+        for url, body, expected in (
+            ("https://omp.sh/install", b"<html>not a script", "OMP"),
+            ("https://omp.sh/install", b"#!/bin/sh\nexit 1", "OMP"),
+            ("https://build.stencil.so/web/omp/9.1.0/omp-build-manifest.txt.sig", b"", "signature"),
+            ("https://build.stencil.so/web/omp/9.1.0/omp-build-manifest.txt", b"product other\n", "manifest"),
+            ("https://build.stencil.so/web/omp/9.1.0/omp-build-manifest.txt",
+             b"product omp\nversion 9.1.0\nchannel stable\n", "checksum"),
+            ("https://api.github.com/repos/astral-sh/uv/releases/latest", b'{"assets":[]}', "uv-installer.sh"),
+            ("https://api.github.com/repos/astral-sh/uv/releases/latest",
+             b'{"assets":[{"name":"uv-installer.sh","digest":"sha256:bad"}]}', "SHA-256"),
+        ):
+            sources = self.bootstrap_sources()
+            sources[url] = body
+            with self.subTest(url=url), mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url]):
+                code, out, _ = self.run_cli("--check-bootstraps", "--json", "--manifest", str(self.manifest_path))
+                self.assertEqual(code, 1)
+                self.assertIn(expected, " ".join(json.loads(out)["bootstraps"]["errors"]))
+
+    def test_bootstrap_outage_does_not_hide_other_source_failure(self) -> None:
+        with mock.patch.object(check_upstream, "fetch_bytes", side_effect=check_upstream.runtime.DotAiError("offline")):
+            code, out, _ = self.run_cli("--check-bootstraps")
+        self.assertEqual(code, 1)
+        self.assertIn("OMP: offline", out)
+        self.assertIn("uv: offline", out)
+
     def test_combined_json_output_and_github_headers_honor_tokens(self) -> None:
+        sources = self.bootstrap_sources()
+        patch = mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url])
+        patch.start()
+        self.addCleanup(patch.stop)
         self.write_json(self.manifest_path, make_manifest())
         self.write_json(self.routing_path, make_routing_recommendations())
         self.write_json(self.omp_catalog_path, make_compact_omp_catalog(self.full_provider_models()))
@@ -563,6 +608,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         payload = json.loads(out)
         self.assertEqual(payload["status"], "DRIFT")
         self.assertEqual(payload["routing"]["status"], "OK")
+        self.assertEqual(payload["bootstraps"]["status"], "OK")
         self.assertEqual(payload["rtk"]["status"], "DRIFT")
         self.assertEqual(payload["rtk"]["pinnedTag"], "v0.50.0")
         self.assertEqual(payload["rtk"]["latestTag"], "v1.2.0")
@@ -588,7 +634,11 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.write_json(self.rtk_pinned_path, pinned)
         self.write_json(self.rtk_latest_path, latest)
 
-        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_file)}):
+        sources = self.bootstrap_sources()
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary_file)}),
+            mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url]),
+        ):
             code, _, _ = self.run_cli(
                 "--manifest",
                 str(self.manifest_path),
@@ -605,6 +655,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         summary_text = summary_file.read_text(encoding="utf-8")
         self.assertIn("Upstream Drift Check: `DRIFT`", summary_text)
         self.assertIn(NEWER_X86_DIGEST, summary_text)
+        self.assertIn("Linux Bootstrap Sources (`OK`)", summary_text)
 
         bad_code, bad_out, bad_err = self.run_cli(
             "--check-routing",

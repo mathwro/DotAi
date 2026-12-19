@@ -110,7 +110,7 @@ Release-notice tests use explicit synthetic current and available versions, incl
 
 ### Upstream drift check
 
-Verify `routing-recommendations.json` against the upstream Oh My Pi static model catalog and check the Linux `RTK` release recipe in `stack.example.json` against GitHub Releases:
+The scheduled check covers the upstream Oh My Pi model catalog, the Linux `RTK` release recipe and Linux bootstrap sources. Run `--check-bootstraps` alone to compare `omp.sh/install` with its repository copy, sample the stable Linux x86_64 manifest and signature for availability, and check that the latest uv release lists `uv-installer.sh` with a SHA-256 digest. These checks do not read local recipes, execute installers, authenticate signatures or flag routine version changes.
 
 ```sh
 rtk python3 scripts/check_upstream.py
