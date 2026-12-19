@@ -64,7 +64,7 @@ def reconcile(
         blocked = f"; blocked by {len(runner.failures)} issue{'s' if len(runner.failures) != 1 else ''}" if runner.failures else ""
         runner.say(f"\n{count} planned step{'s' if count != 1 else ''}{blocked}. No changes applied.")
         return 1 if runner.failures else 0
-    app_state.save_state(manifest_path, runner, mode)
+    app_state.save_state(manifest_path, runner, mode, scoped=active_sections is not None)
     if runner.failures:
         runner.say(f"\n{terminal.styled('Reconciliation failed:', 'red', 'bold')}")
         for failure in runner.failures:

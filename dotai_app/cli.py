@@ -333,12 +333,15 @@ def main(argv: list[str] | None = None) -> int:
                 name: server for name, server in manifest["mcp"]["servers"].items() if name not in selected
             }
         manifest = scoped_manifest
-    if args.command in {"apply", "status"}:
-        releases.print_release_notice(persist_cache=not runner.dry_run)
+    if args.command == "apply":
+        releases.print_release_notice(
+            persist_cache=not runner.dry_run,
+            manifest_path=args.manifest if args.manifest != manifests.DEFAULT_MANIFEST else None,
+        )
     if args.command == "status":
-        return 0 if health.print_status(manifest, runner, sections=active_sections) else 1
+        return 0 if health.print_status(manifest, runner, sections=active_sections, manifest_path=args.manifest) else 1
     if args.command == "doctor":
-        return 0 if health.doctor(manifest, runner) else 1
+        return 0 if health.doctor(manifest, runner, args.manifest) else 1
     if planning:
         runner.say(terminal.heading(f"Plan: {mode} on {runner.platform}"))
         if not is_scoped:

@@ -82,17 +82,35 @@ def _write_cached_release(latest: str, now: float) -> None:
                 pass
 
 
-def print_release_notice(*, force_refresh: bool = False, persist_cache: bool = True) -> None:
-    if os.environ.get("DOTAI_NO_UPDATE_CHECK", "").strip().lower() in {"1", "true"}:
-        return
+def check_enabled() -> bool:
+    return os.environ.get("DOTAI_NO_UPDATE_CHECK", "").strip().lower() not in {"1", "true"}
+
+
+def is_newer(latest: str) -> bool:
+    current = VERSION_PATTERN.fullmatch(VERSION)
+    available = VERSION_PATTERN.fullmatch(latest)
+    return bool(current and available and tuple(map(int, available.groups())) > tuple(map(int, current.groups())))
+
+
+def release_status(*, force_refresh: bool = False, persist_cache: bool = True) -> tuple[bool, str]:
+    if not check_enabled():
+        return False, f"DotAi {VERSION}: release checks disabled (DOTAI_NO_UPDATE_CHECK)"
     now = time.time()
     latest = None if force_refresh else _read_cached_release(now)
     if latest is None:
         latest = latest_release_version()
         if latest and VERSION_PATTERN.fullmatch(latest) and persist_cache:
             _write_cached_release(latest, now)
-    current = VERSION_PATTERN.fullmatch(VERSION)
-    available = VERSION_PATTERN.fullmatch(latest or "")
-    if not current or not available or tuple(map(int, available.groups())) <= tuple(map(int, current.groups())):
-        return
-    terminal.say(f"{terminal.badge('UPDATE')} DotAi {latest} is available (current: {VERSION}); pull the repository to update.")
+    if not latest or not VERSION_PATTERN.fullmatch(latest) or not VERSION_PATTERN.fullmatch(VERSION):
+        return False, f"DotAi {VERSION}: release check unavailable"
+    if is_newer(latest):
+        return True, f"{terminal.badge('UPDATE')} DotAi {latest} is available (current: {VERSION})"
+    return False, f"{terminal.badge('OK')} DotAi {VERSION} is current"
+
+
+def print_release_notice(
+    *, force_refresh: bool = False, persist_cache: bool = True, manifest_path: Path | None = None,
+) -> None:
+    newer, detail = release_status(force_refresh=force_refresh, persist_cache=persist_cache)
+    if newer:
+        terminal.say(f"{detail}. Run: {terminal.command_hint(manifest_path, 'update')}")

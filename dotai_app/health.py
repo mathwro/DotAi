@@ -10,26 +10,92 @@ from . import manifest as manifests
 from . import mcp as mcp_config
 from . import omp as omp_config
 from . import packages as package_manager
+from . import recommendations
+from . import releases
 from . import routing as model_routing
 from . import runtime
 from . import skills as skill_manager
+from . import state as app_state
 from . import terminal
+
+
+def _recommendation_summary(manifest: dict[str, Any], manifest_path: Path) -> tuple[bool, str]:
+    try:
+        _, changes, _ = recommendations.recommended_stack_plan(manifest, manifest_path)
+    except (OSError, runtime.DotAiError):
+        return False, "Curated recommendations unavailable (local checkout)"
+    count = len(changes)
+    label = "UPDATE" if count else "OK"
+    return bool(count), f"{terminal.badge(label)} {count} curated recommendation{'s' if count != 1 else ''} (local checkout)"
+
+
+def _component_counts(manifest: dict[str, Any]) -> str:
+    def count(n: int, name: str) -> str:
+        return f"{n} {name}{'s' if n != 1 else ''}"
+
+    sources = manifest["skills"]
+    skills = count(len(sources), "skill source")
+    if sources and all(skill.get("skills") and "*" not in skill["skills"] for skill in sources):
+        skills = f"{count(sum(len(skill['skills']) for skill in sources), 'skill')} from {count(len(sources), 'source')}"
+    counts = [
+        count(len(manifest["packages"]), "package"), skills,
+        count(len(manifest["mcp"]["servers"]), "MCP server"),
+        count(len(manifest.get("ompExtensions", [])), "extension"),
+    ]
+    for section, label in (("marketplaces", "marketplace"), ("plugins", "plugin")):
+        if manifest[section]:
+            counts.append(count(len(manifest[section]), label))
+    return ", ".join(counts)
+
+
+def _print_package(package: dict[str, Any], runner: runtime.Runner, path: Path | None) -> bool:
+    healthy, present, version = package_manager.probe_package(package, runner)
+    name = package["name"]
+    if healthy:
+        runner.say(f"  {terminal.badge('OK')} {name}: {version.splitlines()[0] if version else 'installed'}")
+        return True
+    if present:
+        match = package_manager.PACKAGE_VERSION_PATTERN.search(version)
+        current = match.group() if match else "version unknown"
+        runner.say(f"  {terminal.badge('DRIFT')} {name}: {current}; requires {package['minimumVersion']} or newer")
+    else:
+        runner.say(f"  {terminal.badge('MISSING')} {name}: not found")
+    hint = terminal.command_hint(
+        path, "update" if present else "apply", "packages", name,
+        include_dependencies=present and package.get("updateGroup") == "dependency",
+    )
+    runner.say(f"    Fix: {hint}")
+    return False
 
 
 def print_status(
     manifest: dict[str, Any],
     runner: runtime.Runner,
     sections: set[str] | None = None,
+    *,
+    manifest_path: Path | None = None,
+    maintenance: bool = True,
 ) -> bool:
     healthy = True
+    path = manifest_path if manifest_path != manifests.DEFAULT_MANIFEST else None
+    overview = maintenance and sections is None and manifest_path is not None
     runner.say(f"{terminal.heading('Platform:')} {runner.platform}")
+    if overview:
+        runner.say(terminal.heading("Maintenance:"))
+        newer, release = releases.release_status(persist_cache=not runner.dry_run)
+        runner.say(f"  {release}")
+        pending, baseline = _recommendation_summary(manifest, manifest_path)
+        runner.say(f"  {baseline}")
+        last = app_state.last_full_update(manifest_path, runner.platform)
+        when = last.strftime("%Y-%m-%d %H:%M UTC") if last else "not recorded"
+        runner.say(f"  Last successful full update: {when}")
+        if newer or pending:
+            runner.say(f"  Review updates: {terminal.command_hint(path, 'update')}")
+        runner.say("")
     if sections is None or "packages" in sections:
         runner.say(terminal.heading("Packages:"))
         for package in manifest["packages"]:
-            installed, _, version = package_manager.probe_package(package, runner)
-            healthy &= installed
-            label = "OK" if installed else "MISSING"
-            runner.say(f"  {terminal.badge(label)} {package['name']}: {version.splitlines()[0] if version else 'installed'}")
+            healthy &= _print_package(package, runner, path)
     if sections is None or "skills" in sections:
         runner.say(terminal.heading("Skills:"))
         for skill in manifest["skills"]:
@@ -47,8 +113,14 @@ def print_status(
             else:
                 label = "MISSING"
             runner.say(f"  {terminal.badge(label)} {skill['source']}: {detail}")
-        if skill_manager.print_legacy_skill_notice(manifest):
-            healthy = False
+            if legacy and manifest_path is not None:
+                runner.say(f"    Legacy Pi target; review migration: {terminal.command_hint(path, 'fix')}")
+            elif label == "UNVERIFIED":
+                runner.say("    Set checkSkills to the installed skill directory names in the manifest.")
+            elif not installed:
+                runner.say(f"    Fix: {terminal.command_hint(path, 'apply', 'skills', skill['source'])}")
+        if manifest_path is None:
+            skill_manager.print_legacy_skill_notice(manifest)
     if sections is None or "plugins" in sections:
         if manifest["marketplaces"]:
             runner.say(terminal.heading("Marketplaces:"))
@@ -58,6 +130,8 @@ def print_status(
                 healthy &= installed
                 label = "OK" if installed else "MISSING"
                 runner.say(f"  {terminal.badge(label)} {marketplace['name']}")
+                if not installed:
+                    runner.say(f"    Fix: {terminal.command_hint(path, 'apply', 'plugins', marketplace['name'])}")
         if manifest["plugins"]:
             runner.say(terminal.heading("Plugins:"))
             for plugin in manifest["plugins"]:
@@ -70,6 +144,8 @@ def print_status(
                 healthy &= installed
                 label = "OK" if installed else "MISSING"
                 runner.say(f"  {terminal.badge(label)} {plugin['id']}")
+                if not installed:
+                    runner.say(f"    Fix: {terminal.command_hint(path, 'apply', 'plugins', plugin['id'])}")
         elif sections is not None and not manifest["marketplaces"]:
             runner.say(f"{terminal.heading('Plugins:')}\n  {terminal.badge('OK')} no managed marketplaces or plugins")
     if sections is None or "extensions" in sections:
@@ -78,18 +154,32 @@ def print_status(
             healthy &= extensions_ok
             label = "OK" if extensions_ok else "MISSING"
             runner.say(f"{terminal.heading('OMP extensions:')}\n  {terminal.badge(label)} {detail}")
+            if not extensions_ok:
+                if detail.startswith("source missing:"):
+                    runner.say("    Restore the missing extension source before restarting OMP.")
+                else:
+                    runner.say(f"    Check registration: {terminal.command_hint(path, 'plan', 'extensions')}")
     if sections is None or "routing" in sections:
         if manifest.get("ompRouting"):
             label, detail = model_routing.omp_routing_status(manifest, runner)
             healthy &= label == "OK"
             runner.say(f"{terminal.heading('OMP routing:')}\n  {terminal.badge(label)} {detail}")
         else:
-            runner.say(f"{terminal.heading('OMP routing:')}\n  {terminal.badge('INACTIVE')} optional routing not configured; preview with 'dotai configure omp-routing --dry-run'")
+            hint = terminal.command_hint(path, "configure omp-routing --dry-run")
+            runner.say(f"{terminal.heading('OMP routing:')}\n  {terminal.badge('INACTIVE')} optional routing not configured; preview with {hint}")
     if sections is None or "mcp" in sections:
         mcp_ok, detail = mcp_config.mcp_status(manifest)
         healthy &= mcp_ok
         label = "OK" if mcp_ok else "DRIFT"
         runner.say(f"{terminal.heading('MCP:')}\n  {terminal.badge(label)} {detail}")
+        if not mcp_ok:
+            runner.say(f"    Check configuration: {terminal.command_hint(path, 'plan', 'mcp')}")
+    if overview:
+        runner.say(f"\n{terminal.heading('Summary:')}\n  {_component_counts(manifest)}")
+        if healthy:
+            runner.say(f"  {terminal.badge('OK')} All managed components are healthy.")
+        else:
+            runner.say(f"  {terminal.badge('FAIL')} Some managed components need attention.")
     return healthy
 
 
@@ -162,8 +252,8 @@ def _backup_files_for(target: Path) -> set[Path]:
         return set()
 
 
-def doctor(manifest: dict[str, Any], runner: runtime.Runner) -> bool:
-    healthy = print_status(manifest, runner)
+def doctor(manifest: dict[str, Any], runner: runtime.Runner, manifest_path: Path | None = None) -> bool:
+    healthy = print_status(manifest, runner, manifest_path=manifest_path, maintenance=False)
     target, _ = mcp_config.desired_mcp(manifest)
     writable = writable_parent(target)
     healthy &= writable

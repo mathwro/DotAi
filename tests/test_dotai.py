@@ -3416,7 +3416,11 @@ class DotAiTests(unittest.TestCase):
                     ):
                         healthy = health.print_status(manifest, runner)
                     self.assertEqual(healthy, expected)
-                    self.assertIn(f"[{'OK' if expected else 'MISSING'}] RTK:", output.getvalue())
+                    self.assertIn(f"[{'OK' if expected else 'DRIFT'}] RTK:", output.getvalue())
+                    if not expected:
+                        self.assertIn("0.42.9", output.getvalue())
+                        self.assertIn("0.43", output.getvalue())
+                        self.assertIn("update --only packages --target RTK", output.getvalue())
 
     def test_rtk_old_version_updates_while_missing_binary_installs(self) -> None:
         manifest = manifests.load_manifest(ROOT / "stack.example.json")
