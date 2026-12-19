@@ -3507,45 +3507,35 @@ class DotAiTests(unittest.TestCase):
         manifest["packages"] = [
             {
                 "name": "Core",
-                "check": ["core", "--version"],
+                "check": [sys.executable, "-c", "print('core 1.0')"],
                 "install": {"default": [["core", "install"]]},
                 "update": {"default": [["core", "update"]]},
             },
             {
                 "name": "Dependency",
                 "updateGroup": "dependency",
-                "check": ["dependency", "--version"],
+                "check": [sys.executable, "-c", "print('dependency 1.0')"],
                 "install": {"default": [["dependency", "install"]]},
                 "update": {"default": [["dependency", "update"]]},
             },
         ]
         runner = runtime.Runner("linux", dry_run=True)
         output = io.StringIO()
-        with (
-            mock.patch.object(package_manager, "package_check", return_value=True),
-            contextlib.redirect_stdout(output),
-        ):
+        with contextlib.redirect_stdout(output):
             package_manager.reconcile_packages(manifest, runner, "update")
         plan = output.getvalue()
         self.assertIn("Check/update Core", plan)
         self.assertIn("Dependency: dependency update skipped", plan)
         self.assertNotIn("Check/update Dependency", plan)
 
-        output = io.StringIO()
-        with (
-            mock.patch.object(package_manager, "package_check", side_effect=lambda package, _runner: package["name"] == "Core",),
-            contextlib.redirect_stdout(output),
-        ):
-            package_manager.reconcile_packages(manifest, runner, "update")
-        self.assertIn("Install Dependency", output.getvalue())
-
-        output = io.StringIO()
-        with (
-            mock.patch.object(package_manager, "package_check", return_value=True),
-            contextlib.redirect_stdout(output),
-        ):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
             package_manager.reconcile_packages(manifest, runner, "update", include_dependencies=True)
         self.assertIn("Check/update Dependency", output.getvalue())
+
+        manifest["packages"][1]["check"] = [sys.executable, "-c", "raise SystemExit(1)"]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            package_manager.reconcile_packages(manifest, runner, "update")
+        self.assertIn("Install Dependency", output.getvalue())
 
     def test_update_installs_a_missing_versioned_core_package(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

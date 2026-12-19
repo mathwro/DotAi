@@ -93,6 +93,8 @@ class Runner:
         self.dry_run = dry_run or planning
         self.verbose = verbose
         self.failures: list[str] = []
+        self.update_results: list[str] = []
+        self.manifest_path: Path | None = None
         self.env = os.environ.copy()
         self.secrets: set[str] = set()
         self._omp_config_cache: dict[str, dict[str, Any]] | None = None
@@ -132,6 +134,16 @@ class Runner:
 
     def say(self, text: str) -> None:
         terminal.say(text, secrets=self.secrets | set(terminal.credential_values(self.env)))
+
+    def update_failed(self, section: str, target: str | None = None, *, dependency: bool = False) -> None:
+        if target is None:
+            # A section may be a subset selected by several --target arguments.
+            hint = f"repeat update --only {section} with the original --manifest and --target options, if any"
+        else:
+            hint = terminal.command_hint(
+                self.manifest_path, "update", section, target, include_dependencies=dependency,
+            )
+        self.update_results.append(f"{terminal.badge('FAIL')} {target or section}  Retry: {hint}")
 
     def plan_section(self, title: str) -> None:
         if self.planning:

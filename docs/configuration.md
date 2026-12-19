@@ -16,6 +16,8 @@ For a separate manifest, use `./dotai.py --manifest path/to/new-stack.json init`
 
 `validate` checks required sections and supported package, skill, plugin, and MCP entry shapes before they can be applied, including valid HTTP(S) server URLs and port numbers. The same validation runs before initializing a manifest or saving changes from `add`, `remove`, recommended skill synchronization, skill migration, or routing configuration. Invalid additions or removals (for example, an MCP URL with an invalid port, a malformed `plugin@marketplace` ID, an empty tool check command, or a missing `remove` target) exit with code `2` without changing the existing manifest or creating backups; correct the input and retry. User-owned extra fields and credential references remain untouched, and unconfigured routing remains `null` when saved. See [`stack.schema.json`](../stack.schema.json) for the declarative format.
 
+After `update`, the summary shows installed packages, observed version changes, unchanged versions, skipped dependencies and refreshed skill sources within the selected scope. If either version is unknown, DotAi reports a check rather than guessing whether the version changed. A skill refresh means the installer succeeded, not that upstream files changed. If part of the update fails, successful results remain visible alongside retry hints. `--dry-run` and `plan update` show proposed actions instead.
+
 ## Planning changes
 
 Run `./dotai.py plan` to preview `apply` (initial setup or repair). Use `plan update` to preview core updates and skill refreshes. Use `--only` and `--target` as for the operation being previewed. For special options such as `--include-dependencies` or `--force`, use the operation's own `--dry-run`.

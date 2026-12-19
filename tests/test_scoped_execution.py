@@ -473,6 +473,7 @@ class ScopedExecutionTests(unittest.TestCase):
         code, out, err = self.run_cli(["apply", "--only", "packages"])
         self.assertEqual(code, 0, msg=err)
         self.assertNotIn("extra-recommended", out)
+        self.assertNotIn("Update summary", out)
         tools = {entry["tool"] for entry in self.logged_commands()}
         self.assertEqual(tools, {"pkg"})
         installed_pkgs = json.loads((self.home / "packages.json").read_text(encoding="utf-8"))
@@ -485,6 +486,51 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertNotIn("extra-recommended", out_upd)
         tools_upd = {entry["tool"] for entry in self.logged_commands()}
         self.assertEqual(tools_upd, {"pkg"})
+        self.assertIn("Unchanged: RTK 0.50.0", out_upd)
+        self.assertIn("Unchanged: Graphify 1.2.0", out_upd)
+        self.assertNotIn("Refreshed skills", out_upd)
+
+    def test_scoped_update_reports_only_observed_results_even_on_partial_failure(self) -> None:
+        (self.home / "packages.json").write_text(json.dumps({"RTK": "0.42.0"}), encoding="utf-8")
+        self.manifest_data["packages"][1]["configure"] = {"default": [[sys.executable, "-c", "raise SystemExit(4)"]]}
+        self.write_manifests(self.manifest_data)
+        code, out, err = self.run_cli(["update", "--only", "packages"])
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("Configure Graphify", out)
+        summary = out.partition("Update summary")[2]
+        self.assertIn("Updated: RTK 0.42.0 -> 0.50.0", summary)
+        self.assertNotIn("Installed: Graphify", summary)
+        self.assertIn("Retry:", summary)
+        self.assertIn("--only packages --target Graphify", summary)
+        self.assertNotIn("Refreshed skills", summary)
+        commands = [item["args"] for item in self.logged_commands()]
+        self.assertEqual(commands.count(["check", "RTK"]), 2)
+        self.assertEqual(commands.count(["check", "Graphify"]), 2)
+
+    def test_scoped_update_keeps_successful_integration_and_does_not_expand_a_retry(self) -> None:
+        code, out, err = self.run_cli(["update", "--target", "team", "--target", "mslearn"])
+        self.assertEqual((code, err), (1, ""))
+        summary = out.partition("Update summary")[2]
+        self.assertIn("Reconciled: MCP", summary)
+        self.assertIn("--only plugins --target team", summary)
+        self.assertNotIn("other", summary)
+        self.assertNotIn("RTK", summary)
+
+    def test_targeted_mcp_failure_preserves_success_and_retry_scope(self) -> None:
+        self.mcp_target.write_text("{", encoding="utf-8")
+        code, out, err = self.run_cli(["update", "--target", "RTK", "--target", "context7"])
+        self.assertEqual((code, err), (1, ""))
+        summary = out.partition("Update summary")[2]
+        self.assertIn("Installed: RTK 0.50.0", summary)
+        self.assertIn("--only mcp --target context7", summary)
+        self.assertNotIn("mslearn", summary)
+
+    def test_targeted_update_reports_install_without_unselected_components(self) -> None:
+        code, out, err = self.run_cli(["update", "--target", "rtk"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Installed: RTK 0.50.0", out)
+        self.assertNotIn("Graphify", out)
+        self.assertNotIn("Refreshed skills", out)
 
     # 3. --target matching across all supported identifier types
     def test_target_package_case_insensitive_runs_only_matched_package(self) -> None:
