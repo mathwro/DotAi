@@ -1,39 +1,24 @@
-# v0.8.0
+# v0.9.0
 
-Preview changes with `plan`, make your machine match your stack with `apply`, then check the result with `status`. You can now review changes to the curated stack separately from updating the tools you already use.
+Run `./dotai.py update` in a terminal to review published DotAi releases, choose curated changes and refresh your setup in one session. Your `stack.json` stays yours.
 
-## Breaking changes and migration
+## Moving from v0.8.0
 
-**`apply` replaces `install` and `sync`.** Update any scripts that use the old commands or recommendation flags. Your existing `stack.json` is preserved.
-
-| Previously | Use instead |
-| --- | --- |
-| `install` | `apply` |
-| `sync` | `apply --only extensions --only skills --only plugins --only mcp` to keep skipping packages |
-| `install --recommended` | `recommendations apply`, then `apply` |
-| `update --recommended` | `recommendations apply`, then `update` |
-| `sync --recommended-skills` | `recommendations apply --only skills`, then `apply --only skills` |
-
-To adopt the new installer recipes after pulling this release, run the following commands. In Windows PowerShell, use `python dotai.py` instead of `./dotai.py`.
+The old CLI can’t update itself. From a clean official clone on `main`, switch to the published release channel once:
 
 ```sh
-./dotai.py recommendations apply  # Review and select changes to your manifest
-./dotai.py plan                   # Preview setup or repairs
-./dotai.py apply                  # Install missing tools and synchronize integrations
-./dotai.py status                 # Check your stack
+git fetch origin --tags
+git switch stable
+./dotai.py update
 ```
 
-Personal additions and local edits are preserved by default. Accepting a skill removal also removes verified installed copies during review. To refresh existing tools, preview with `./dotai.py plan update` before running `./dotai.py update`.
+In Windows PowerShell, use `python dotai.py update`. If you already have a local `stable` branch, fast-forward it with `git merge --ff-only origin/stable` after switching. Keep your local work intact: resolve any Git conflicts before continuing.
 
-## Easier previews and safer targeting
+## What changes in everyday use
 
-- `plan` works even before you create `stack.json`. It shows proposed steps and blockers without installing anything or writing configuration.
-- Running DotAi with no arguments now shows quick-start examples and commands grouped by purpose.
-- If a target name matches multiple sections, DotAi asks you to narrow it with `--only` instead of acting on both. Targeted MCP changes also preserve unrelated servers that share a command but use different working directories.
+- **`status`** shows release availability, pending recommendations in your checkout, the last successful full update and targeted repair commands.
+- **`update`** asks before upgrading DotAi or adopting recommendations. Accept all, some or none. Approved skill removals retire verified installed copies immediately. Routine tool updates proceed without another confirmation.
+- **Update summaries** distinguish observed version changes from unchanged tools, refreshed skills and skipped dependencies. Failed operations include retry guidance.
+- **`update --stack-only`** skips both offers. Scoped, non-interactive and dry-run updates also skip them. Installed dependencies still require `--include-dependencies` to upgrade.
 
-## Installer and update safeguards
-
-- **Windows and macOS:** Scoop setup no longer changes your persistent PowerShell execution policy. Scoop and Homebrew setup reject failed or empty installer downloads.
-- **Ubuntu and Ubuntu-based WSL:** DotAi verifies the bundled GitHub CLI signing keyring before changing APT configuration.
-- **Linux and WSL:** DotAi compares two official copies of the OMP installer, checks the uv installer against its published SHA-256 digest, and downloads RTK and its checksum from the same release.
-- **Package updates:** Failed Scoop, Homebrew and Graphify upgrades now report the original error instead of retrying as a fresh installation.
+The `stable` branch follows published releases, not every merge to `main`. Self-update only fast-forwards a clean, supported checkout to the matching release tag. It never resets local work or switches branches for you.
