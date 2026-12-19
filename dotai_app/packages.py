@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import PurePath
 from typing import Any
 import re
 import subprocess
+import sys
 from . import manifest as manifests
 from . import runtime
 from . import terminal
@@ -12,6 +14,79 @@ from . import terminal
 
 PACKAGE_VERSION_PATTERN = re.compile(r"(?<![\w.])v?(\d+)\.(\d+)(?:\.(\d+))?(?![\w.-])")
 
+
+_PREREQUISITE_MANAGERS: dict[str, dict[str, Any]] = {
+    "windows": {
+        "name": "Scoop",
+        "binary": "scoop",
+        "check": ["scoop", "--version"],
+        "install": (
+            "try { Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser -Force -ErrorAction Stop } catch {}; "
+            "$Global:LASTEXITCODE = 0; "
+            "do { Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression } while ($false); "
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+        ),
+        "interactive": False,
+        "manual": "Install Scoop from https://scoop.sh/ and retry.",
+    },
+    "macos": {
+        "name": "Homebrew",
+        "binary": "brew",
+        "check": ["brew", "--version"],
+        "install": '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
+        "interactive": True,
+        "manual": "Install Homebrew from https://brew.sh/ and retry.",
+    },
+}
+
+
+def _steps_use_command(steps: Any, binary: str) -> bool:
+    names = {binary, f"{binary}.cmd", f"{binary}.exe", f"{binary}.ps1"}
+    pattern = re.compile(
+        rf"(?:^|[;|&({{\n])\s*(?:sudo\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;|&({{]+\s+)*"
+        rf"(?:[^\s;|&({{]*[/\\])?{re.escape(binary)}(?:\.cmd|\.exe|\.ps1)?(?![\w.-])",
+        re.I,
+    )
+    for step in steps or []:
+        if isinstance(step, list) and step:
+            first = str(step[0]).replace("\\", "/")
+            if PurePath(first).name.lower() in names:
+                return True
+        elif isinstance(step, str) and pattern.search(step):
+            return True
+    return False
+
+
+def _ensure_prerequisite_manager(runner: runtime.Runner, manager: dict[str, Any]) -> bool:
+    name = manager["name"]
+    if runner.succeeds(manager["check"]):
+        return True
+    if runner.dry_run:
+        runner.run(manager["install"], f"Install {name}", interactive=manager["interactive"])
+        return True
+    if not sys.stdin.isatty():
+        detail = f"{name} is required on {runner.platform} but is not installed ({manager['manual']})"
+        runner.failures.append(detail)
+        runner.say(f"{terminal.badge('FAIL')} {detail}")
+        return False
+    try:
+        answer = input(f"{name} is required to install packages on {runner.platform}, but was not found. Install {name} now? [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip().lower() not in {"y", "yes"}:
+        detail = f"{name} installation declined; required packages on {runner.platform} cannot be installed ({manager['manual']})"
+        runner.failures.append(detail)
+        runner.say(f"{terminal.badge('FAIL')} {detail}")
+        return False
+    result = runner.run(manager["install"], f"Install {name}", interactive=manager["interactive"])
+    if result is None or result.returncode != 0:
+        return False
+    if not runner.succeeds(manager["check"]):
+        detail = f"{name}: verification failed after installation ({manager['manual']})"
+        runner.failures.append(detail)
+        runner.say(f"{terminal.badge('FAIL')} {detail}")
+        return False
+    return True
 
 def _run_probe(runner: runtime.Runner, command: Any) -> tuple[bool, str, str]:
     if not command:
@@ -93,6 +168,8 @@ def reconcile_packages(
     force: bool = False,
     include_dependencies: bool = False,
 ) -> None:
+    manager = _PREREQUISITE_MANAGERS.get(runner.platform)
+    manager_ready: bool | None = None
     for package in manifest["packages"]:
         name = package["name"]
         if package_check is _DEFAULT_PACKAGE_CHECK:
@@ -135,7 +212,9 @@ def reconcile_packages(
                     label += f" (current {current}, minimum {package['minimumVersion']})"
                 runtime.run_steps(steps, runner, label)
         if package.get("configure"):
-            runtime.run_steps(runtime.selected(package["configure"], runner.platform), runner, f"Configure {name}")
+            configure_steps = runtime.selected(package["configure"], runner.platform)
+            if manager is None or manager_ready is not False or not _steps_use_command(configure_steps, manager["binary"]):
+                runtime.run_steps(configure_steps, runner, f"Configure {name}")
         if not runner.dry_run and not package_check(package, runner):
             _, stdout, stderr = _run_probe(runner, runtime.selected(package.get("check", []), runner.platform))
             cause = terminal.diagnostic(

@@ -96,7 +96,16 @@ class Runner:
         self.env = os.environ.copy()
         self.secrets: set[str] = set()
         self._omp_config_cache: dict[str, dict[str, Any]] | None = None
+        if self.platform == "macos":
+            brew_prefix = os.environ.get("HOMEBREW_PREFIX")
+            brew_candidates = ([Path(brew_prefix) / "bin"] if brew_prefix else []) + [
+                Path("/opt/homebrew/bin"),
+                Path("/usr/local/bin"),
+            ]
+        else:
+            brew_candidates = []
         candidates = [
+            *brew_candidates,
             home_dir() / ".local" / "bin",
             home_dir() / ".cargo" / "bin",
             home_dir() / ".bun" / "bin",
@@ -179,7 +188,8 @@ class Runner:
             result = subprocess.run(
                 self.argv(command),
                 env=self.env,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdin=None if interactive else subprocess.DEVNULL,
                 stdout=None if interactive else subprocess.PIPE,
                 stderr=None if interactive else subprocess.PIPE,
@@ -201,13 +211,15 @@ class Runner:
 
     def _refresh_windows_path(self) -> None:
         script = (
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
             "[Environment]::GetEnvironmentVariable('Path','Machine')+';'+"
             "[Environment]::GetEnvironmentVariable('Path','User')"
         )
         try:
             result = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-Command", script],
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -232,13 +244,21 @@ class Runner:
         self.secrets.update(terminal.credential_values(command))
         try:
             result = subprocess.run(
-                self.argv(command), env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
+                self.argv(command),
+                env=self.env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
             )
+            raw_stdout = result.stdout
+            raw_stderr = result.stderr
+            stdout = raw_stdout.decode("utf-8") if isinstance(raw_stdout, bytes) else (raw_stdout or "")
+            stderr = raw_stderr.decode("utf-8", errors="replace") if isinstance(raw_stderr, bytes) else (raw_stderr or "")
             if self.verbose:
                 self.say(f"  probe: {self.display_command(command)} (exit {result.returncode})")
-                self._diagnostics(result)
-            return result.stdout.strip() if result.returncode == 0 else ""
-        except OSError as exc:
+                self._diagnostics(subprocess.CompletedProcess(result.args, result.returncode, stdout, stderr))
+            return stdout.strip() if result.returncode == 0 else ""
+        except (OSError, UnicodeError) as exc:
             if self.verbose:
                 self.say(f"  probe: {self.display_command(command)}: {terminal.diagnostic(str(exc), self.secrets)}")
             return ""
