@@ -1,24 +1,39 @@
 # v0.8.0
 
+Preview changes with `plan`, make your machine match your stack with `apply`, then check the result with `status`. You can now review changes to the curated stack separately from updating the tools you already use.
+
 ## Breaking changes and migration
 
-Replace `dotai.py install` and `dotai.py sync` with `dotai.py apply`. Use `dotai.py plan` to preview changes, or `dotai.py plan update` before updating. Replace the old recommendation flags with `dotai.py recommendations apply` (add `--only skills` for skills alone). Existing stack.json files are preserved. Review and adopt the new installer recipes, then run `dotai.py apply` to install missing components or `dotai.py update` to refresh installed tools.
+**`apply` replaces `install` and `sync`.** Update any scripts that use the old commands or recommendation flags. Your existing `stack.json` is preserved.
 
-## Security
+| Previously | Use instead |
+| --- | --- |
+| `install` | `apply` |
+| `sync` | `apply --only extensions --only skills --only plugins --only mcp` to keep skipping packages |
+| `install --recommended` | `recommendations apply`, then `apply` |
+| `update --recommended` | `recommendations apply`, then `update` |
+| `sync --recommended-skills` | `recommendations apply --only skills`, then `apply --only skills` |
 
-- Verify Linux OMP and uv installers and resolve RTK once (#50)
+To adopt the new installer recipes after pulling this release, run the following commands. In Windows PowerShell, use `python dotai.py` instead of `./dotai.py`.
 
-## Bug fixes
+```sh
+./dotai.py recommendations apply  # Review and select changes to your manifest
+./dotai.py plan                   # Preview setup or repairs
+./dotai.py apply                  # Install missing tools and synchronize integrations
+./dotai.py status                 # Check your stack
+```
 
-- Preserve package upgrade failures and monitor upstream installers (#51)
+Personal additions and local edits are preserved by default. Accepting a skill removal also removes verified installed copies during review. To refresh existing tools, preview with `./dotai.py plan update` before running `./dotai.py update`.
 
-## Curated stack changes
+## Easier previews and safer targeting
 
-- Document the curated stack review handoff (#52)
-- Simplify stack management with plan, apply and curated recommendations (#47)
+- `plan` works even before you create `stack.json`. It shows proposed steps and blockers without installing anything or writing configuration.
+- Running DotAi with no arguments now shows quick-start examples and commands grouped by purpose.
+- If a target name matches multiple sections, DotAi asks you to narrow it with `--only` instead of acting on both. Targeted MCP changes also preserve unrelated servers that share a command but use different working directories.
 
-## Improvements
+## Installer and update safeguards
 
-- Prepare releases manually and publish tested release merges (#53)
-- Verify GitHub CLI APT keys and notify maintainers of rotations (#49)
-- Keep Scoop policy process-local and reject incomplete bootstrap downloads (#48)
+- **Windows and macOS:** Scoop setup no longer changes your persistent PowerShell execution policy. Scoop and Homebrew setup reject failed or empty installer downloads.
+- **Ubuntu and Ubuntu-based WSL:** DotAi verifies the bundled GitHub CLI signing keyring before changing APT configuration.
+- **Linux and WSL:** DotAi compares two official copies of the OMP installer, checks the uv installer against its published SHA-256 digest, and downloads RTK and its checksum from the same release.
+- **Package updates:** Failed Scoop, Homebrew and Graphify upgrades now report the original error instead of retrying as a fresh installation.
