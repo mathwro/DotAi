@@ -301,6 +301,18 @@ class ScopedExecutionTests(unittest.TestCase):
         if log_path.exists():
             log_path.unlink()
 
+    def test_no_command_shows_setup_help_without_initializing_the_stack(self) -> None:
+        self.manifest_path.unlink()
+        code, out, err = self.run_cli([])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.run_cli(["--help"]), (0, out, ""))
+        for command in ("plan", "apply", "status"):
+            self.assertIn(f"dotai.py {command}", out)
+        self.assertFalse(self.manifest_path.exists())
+        self.assertFalse((self.root / "state").exists())
+        self.assertEqual(self.run_cli(["unknown"])[0], 2)
+        self.assertEqual(self.run_cli(["add"])[0], 2)
+
     def test_plan_previews_update_without_applying_or_adopting_recommendations(self) -> None:
         self.manifest_data["packages"][1]["updateGroup"] = "dependency"
         self.manifest_data["mcp"]["servers"]["mslearn"]["headers"] = {"Authorization": "LEARN_AUTH_FROM_ENV"}

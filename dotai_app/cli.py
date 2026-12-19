@@ -20,7 +20,20 @@ from . import terminal
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="dotai", description="Install and reconcile a portable AI development stack.")
+    invocation = "python dotai.py" if os.name == "nt" else "./dotai.py"
+    parser = argparse.ArgumentParser(
+        prog=invocation,
+        usage="%(prog)s [options] COMMAND [arguments]",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "DotAi manages your AI development tools, skills and integrations.\n\n"
+            "Quick start:\n"
+            f"  1. {invocation} plan      Preview setup without writing files.\n"
+            f"  2. {invocation} apply     Install and configure your stack.\n"
+            f"  3. {invocation} status    Check that everything is ready."
+        ),
+        epilog=f"For options and examples, try {invocation} apply --help.",
+    )
     parser.add_argument("--manifest", type=Path, default=manifests.DEFAULT_MANIFEST, help="Stack manifest (default: stack.json)")
     parser.add_argument("--platform", choices=["windows", "wsl", "ubuntu", "arch", "macos", "linux", "unix"], help=argparse.SUPPRESS)
     parser.add_argument("--verbose", action="store_true", help="Show sanitized commands and bounded diagnostic output")
@@ -30,13 +43,20 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Color output: auto for terminals, always, or never (default: auto)",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", title="Commands", metavar="COMMAND", prog=invocation)
     plan = sub.add_parser("plan", help="Preview the stack without writing files or applying changes")
     plan.add_argument(
         "operation", nargs="?", choices=("apply", "update"), default="apply",
         help="Operation to preview (default: apply)",
     )
-    apply = sub.add_parser("apply", help="Install missing tools and synchronize your declared stack")
+    apply = sub.add_parser(
+        "apply", help="Install missing tools and synchronize your stack",
+        description="Apply stack.json, creating it from the curated example on first use.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=f"Examples:\n  {invocation} apply --only skills\n  {invocation} apply --target RTK",
+    )
+    status = sub.add_parser("status", help="Check installed tools and configured integrations")
+    sub.add_parser("doctor", help="Diagnose setup problems and missing prerequisites")
     apply.add_argument("--force", action="store_true", help="Reinstall present tools and refresh skills")
     apply.add_argument("--update-skills", action="store_true", help="Refresh already installed skills")
     update = sub.add_parser("update", help="Update core tools and refresh skills and integrations")
@@ -155,7 +175,6 @@ def build_parser() -> argparse.ArgumentParser:
     remove_mcp.add_argument("name")
     remove_mcp.add_argument("--uninstall", action="store_true", help="Also remove the server entry from the managed MCP target file")
     remove_mcp.add_argument("--dry-run", action="store_true", help="Show actions without changing files or machine state")
-    status = sub.add_parser("status", help="Show installed and configured components")
     status.add_argument(
         "--only",
         dest="only_sections",
@@ -170,7 +189,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="IDENTIFIER",
         help="Restrict status output to matching declared components; repeatable",
     )
-    sub.add_parser("doctor", help="Check commands, configuration, and platform prerequisites")
     sub.add_parser("validate", help="Validate the manifest")
     sub.add_parser("platform", help="Print the detected platform")
     return parser
@@ -179,6 +197,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 0
     only_sections = getattr(args, "only_sections", None)
     targets = getattr(args, "targets", None)
     is_scoped = bool(only_sections or targets)
