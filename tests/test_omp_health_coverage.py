@@ -38,7 +38,13 @@ def save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value))
 
+if args == ["config", "list", "--json"] and "OMP_TEST_CATALOG" in os.environ:
+    print(os.environ["OMP_TEST_CATALOG"])
+    sys.exit(0)
 if args == ["config", "get", "secrets.enabled", "--json"]:
+    if "OMP_TEST_CONFIG_OUTPUT" in os.environ:
+        print(os.environ["OMP_TEST_CONFIG_OUTPUT"])
+        sys.exit(0)
     config = load(home / ".omp" / "test-global.json")
     if "secrets.enabled" not in config:
         sys.exit(2)
@@ -409,7 +415,7 @@ class OmpHealthCoverageTests(unittest.TestCase):
         del configure["linux"]
         for requested, effective, badge in (
             ("on", "on", "OK"), ("on", "auto", "DRIFT"), ("on", "off", "DRIFT"),
-            ("auto", "auto", "OK"), ("on", True, "FAIL"), ("on", None, "FAIL"),
+            ("auto", "auto", "OK"), ("off", "off", "OK"), ("on", True, "FAIL"), ("on", None, "FAIL"),
             ("true", "on", "DRIFT"),
         ):
             with self.subTest(requested=requested, effective=effective):
@@ -421,6 +427,39 @@ class OmpHealthCoverageTests(unittest.TestCase):
                 self.assertIn(f"[{badge}] Hide Secrets", result.stdout)
                 self.assertNotIn("<redacted>", result.stdout)
                 self.assertEqual(self.read_json(self.config_path), config)
+
+    def test_doctor_checks_custom_hide_secrets_steps_against_effective_catalog(self) -> None:
+        steps = []
+        self.manifest["packages"] = [{
+            "name": "Fixture tool", "check": [sys.executable, "--version"],
+            "install": {}, "configure": steps,
+        }]
+        self.write_json(self.config_path, {"secrets.enabled": "on"})
+        for args, effective, badge in (
+            (["set", "secrets.enabled", "on"], "off", "DRIFT"),
+            (["set", "secrets.enabled", "on", "--json"], "on", "OK"),
+            (["--json", "set", "secrets.enabled", "on"], "auto", "DRIFT"),
+            (["set", "secrets.enabled", '"off"'], "off", "OK"),
+            (["set", "secrets.enabled", '"off'], "off", "DRIFT"),
+            (["set", "secrets.enabled", "on"], True, "FAIL"),
+        ):
+            steps[:] = [["omp", "config", *args]]
+            catalog = {"secrets.enabled": {"value": effective}}
+            with self.subTest(args=args, effective=effective), mock.patch.dict(os.environ, {"OMP_TEST_CATALOG": json.dumps(catalog)}):
+                result = self.run_cli("doctor")
+                self.assertEqual(result.returncode, int(badge != "OK"), result.stdout + result.stderr)
+                self.assertIn(f"[{badge}] Hide Secrets", result.stdout)
+        with mock.patch.dict(os.environ, {"OMP_TEST_CATALOG": "invalid", "OMP_TEST_CONFIG_OUTPUT": "invalid"}):
+            result = self.run_cli("doctor")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("[FAIL] Hide Secrets", result.stdout)
+        steps[:] = [
+            ["omp", "config", "set", "secrets.enabled", "off"],
+            [r"C:\tools\omp.exe", "config", "set", "secrets.enabled", "on", "--json"],
+        ]
+        self.assertIn("[OK] Hide Secrets", self.run_cli("doctor").stdout)
+        steps[:] = ["omp config set secrets.enabled on"]
+        self.assertNotIn("Hide Secrets", self.run_cli("doctor").stdout)
 
     def test_generic_linux_doctor_needs_no_manager_and_retains_stack_failures(self) -> None:
         result = self.run_cli("doctor")

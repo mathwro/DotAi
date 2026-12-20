@@ -118,10 +118,20 @@ def hide_secrets_status(manifest: dict[str, Any], runner: runtime.Runner) -> tup
     requested = None
     for package in manifest["packages"]:
         for step in runtime.selected(package.get("configure", []), runner.platform):
-            if len(step) == 5 and step[:4] == ["omp", "config", "set", "secrets.enabled"]:
-                requested = step[4]
+            if not isinstance(step, list) or len(step) < 5 or step[1] != "config":
+                continue
+            if step[0].replace("\\", "/").rsplit("/", 1)[-1].lower() not in ("omp", "omp.exe", "omp.cmd", "omp.ps1"):
+                continue
+            args = [arg for arg in step[2:] if arg != "--json"]
+            if len(args) == 3 and args[:2] == ["set", "secrets.enabled"]:
+                requested = args[2].strip()
     if requested is None:
         return None
+    if requested.startswith('"'):
+        try:
+            requested = json.loads(requested)
+        except json.JSONDecodeError:
+            return "DRIFT", "invalid secrets.enabled mode; use on, auto or off"
     modes = ("on", "auto", "off")
     if requested not in modes:
         return "DRIFT", "unsupported recipe; review recommendations or use on, auto or off"
