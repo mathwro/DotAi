@@ -388,6 +388,67 @@ class ScopedExecutionTests(unittest.TestCase):
                     self.assertNotIn("[OK]", out)
                 self.assertEqual(self.mcp_target.read_text(encoding="utf-8"), original)
 
+    def test_mcp_instruction_preview_and_sync_share_one_provider_in_either_order(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        explicit = {**remote, "instructions": False}
+        for servers in ({"any": remote, "quiet": explicit}, {"quiet": explicit, "any": remote}):
+            for existing in ({}, {"personal": {**remote, "headers": {"X-Auth": "DOCS_TOKEN_FROM_ENV"}}}):
+                with self.subTest(names=list(servers), existing=bool(existing)):
+                    self.manifest_data["mcp"]["servers"] = servers
+                    self.write_manifests(self.manifest_data)
+                    original = json.dumps({"mcpServers": existing}).encode()
+                    self.mcp_target.write_bytes(original)
+                    self.assertEqual(self.run_cli(["status", "--target", "quiet"])[0], 1)
+                    for args in (["plan"], ["apply", "--dry-run"]):
+                        code, out, err = self.run_cli([*args, "--only", "mcp"])
+                        self.assertEqual(code, 0, err)
+                        self.assertIn("instructions=false", out)
+                        self.assertNotIn("DOCS_TOKEN_FROM_ENV", out)
+                        self.assertEqual(self.mcp_target.read_bytes(), original)
+                    self.assertEqual(self.run_cli(["apply", "--only", "mcp"])[0], 0)
+                    actual = json.loads(self.mcp_target.read_bytes())["mcpServers"]
+                    if existing:
+                        self.assertEqual(actual, {"personal": {**existing["personal"], "instructions": False}})
+                    else:
+                        self.assertEqual(list(actual.values()), [explicit])
+                    self.assertEqual(self.run_cli(["status", "--only", "mcp"])[0], 0)
+
+    def test_scoped_policy_change_cannot_claim_a_named_slot_used_by_another_requirement(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        self.manifest_data["mcp"]["servers"] = {
+            "quiet": {**remote, "instructions": False},
+            "other": remote,
+        }
+        self.write_manifests(self.manifest_data)
+        original = json.dumps({"mcpServers": {"quiet": {**remote, "auth": {"credentialId": "shared"}}}}).encode()
+        self.mcp_target.write_bytes(original)
+        code, out, _ = self.run_cli(["apply", "--target", "quiet"])
+        self.assertEqual(code, 1)
+        self.assertIn("DRIFT", out)
+        self.assertEqual(self.mcp_target.read_bytes(), original)
+        self.assertFalse(list(self.mcp_target.parent.glob("mcp.json.bak.*")))
+
+    def test_conflicting_mcp_instruction_policies_block_scoped_and_full_writes(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        quiet = {**remote, "instructions": False}
+        verbose = {**remote, "instructions": True}
+        for servers in ({"quiet": quiet, "verbose": verbose}, {"verbose": verbose, "quiet": quiet}):
+            for alias in ("quiet", "personal", None):
+                with self.subTest(names=list(servers), alias=alias):
+                    self.manifest_data["mcp"]["servers"] = servers
+                    self.write_manifests(self.manifest_data)
+                    existing = {alias: {**verbose, "headers": {"X-Auth": "DOCS_TOKEN_FROM_ENV"}}} if alias else {}
+                    original = json.dumps({"mcpServers": existing}).encode()
+                    self.mcp_target.write_bytes(original)
+                    for scope in (["--only", "mcp"], ["--target", "quiet"]):
+                        for args in (["plan"], ["update", "--dry-run"], ["apply"]):
+                            code, out, err = self.run_cli([*args, *scope])
+                            self.assertEqual(code, 1, err)
+                            self.assertIn("DRIFT", out)
+                            self.assertNotIn("DOCS_TOKEN_FROM_ENV", out)
+                            self.assertEqual(self.mcp_target.read_bytes(), original)
+                            self.assertFalse(list(self.mcp_target.parent.glob("mcp.json.bak.*")))
+
     def test_plan_sync_reports_blocked_mcp_without_writing_or_probing_packages(self) -> None:
         original = json.dumps({"mcpServers": {"mslearn": self.manifest_data["mcp"]["servers"]["mslearn"]},
                                "disabledServers": ["mslearn"]})

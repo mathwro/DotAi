@@ -200,6 +200,7 @@ class BaselineRecommendationTests(unittest.TestCase):
             "type": "http",
             "url": "https://mcp.example.com/new",
             "headers": {"Authorization": "API_TOKEN_ENV", "X-Api-Key": "API_KEY_ENV"},
+            "instructions": False,
         }
         stdio_mcp = {
             "command": "npx",
@@ -246,6 +247,7 @@ class BaselineRecommendationTests(unittest.TestCase):
         self.assertIn("update", text)
         self.assertIn("Add package GitHub CLI", text)
         self.assertIn("Update MCP server example (http)", text)
+        self.assertIn("instructions=false", text)
         self.assertIn("headers", text)
         self.assertIn("url", text)
         self.assertIn("Add MCP server local-stdio (stdio)", text)

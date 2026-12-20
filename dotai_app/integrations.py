@@ -109,6 +109,8 @@ def add_integration(args: argparse.Namespace, manifest: dict[str, Any], path: Pa
             if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 0:
                 raise runtime.DotAiError("--timeout must be a non-negative integer")
             value["timeout"] = timeout
+        if args.instructions is not None:
+            value["instructions"] = args.instructions == "true"
         manifest["mcp"]["servers"][args.name] = value
     elif kind == "tool":
         installs = parse_platform_commands(args.install_commands, "--install")

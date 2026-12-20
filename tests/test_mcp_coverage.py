@@ -192,6 +192,111 @@ class McpCoverageTests(unittest.TestCase):
                 unhealthy = self.manifest({"broken": {"type": "http", "url": "https://broken.example.test/mcp"}})
                 self.assertFalse(mcp.mcp_status(unhealthy)[0])
 
+    def test_explicit_instructions_correct_wrong_types_and_preserve_alias_authentication(self) -> None:
+        remote = {
+            "url": "https://docs.example.test/mcp", "type": "remote",
+            "auth": {"type": "oauth", "credentialId": "my-docs"},
+            "headers": {"Authorization": "DOCS_AUTH_FROM_ENV", "X-Extra": "EXTRA_FROM_ENV"},
+        }
+        local = {"command": "tools", "env": {"TOKEN": "TOOLS_TOKEN_FROM_ENV"}}
+        manifest = self.manifest({
+            "docs": {"url": remote["url"], "type": "http", "instructions": False},
+            "local": {"command": "tools", "instructions": True},
+        })
+        for wrong_false, wrong_true in ((0, 1), ("false", "true"), (True, False)):
+            with self.subTest(wrong_false=wrong_false):
+                before = json.dumps({"mcpServers": {
+                    "my-docs": {**remote, "instructions": wrong_false},
+                    "local": {**local, "instructions": wrong_true},
+                }}).encode()
+                self.target.write_bytes(before)
+                self.assertFalse(mcp.mcp_status(manifest)[0])
+                self.assertTrue(self.sync(manifest, True)[0])
+                self.assertEqual(self.target.read_bytes(), before)
+                self.assertTrue(self.sync(manifest)[0])
+                servers = json.loads(self.target.read_bytes())["mcpServers"]
+                self.assertEqual(servers, {
+                    "my-docs": {**remote, "instructions": False},
+                    "local": {**local, "instructions": True},
+                })
+                self.assertIs(servers["my-docs"]["instructions"], False)
+                self.assertIs(servers["local"]["instructions"], True)
+                self.assertTrue(mcp.mcp_status(manifest)[0])
+                self.assertFalse(self.sync(manifest)[0])
+
+    def test_omitting_instructions_preserves_provider_choice_during_other_repairs(self) -> None:
+        server = {"command": "tools", "instructions": False}
+        self.target.write_text(json.dumps({"mcpServers": {"local": server}}), encoding="utf-8")
+        manifest = self.manifest({"local": {"command": "tools", "timeout": 30}})
+        self.assertTrue(self.sync(manifest)[0])
+        self.assertEqual(json.loads(self.target.read_bytes())["mcpServers"]["local"], {**server, "timeout": 30})
+        self.assertTrue(mcp.mcp_status(manifest)[0])
+
+    def test_instructions_never_enable_disabled_or_duplicate_external_servers(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        manifest = self.manifest({"docs": {**remote, "instructions": False}})
+        for disabled in (True, False):
+            with self.subTest(disabled=disabled):
+                path = self.target if disabled else self.target.with_name(".mcp.json")
+                self.target.write_bytes(b"{}")
+                provider = json.dumps({"mcpServers": {"personal": {**remote, "enabled": not disabled}}}).encode()
+                path.write_bytes(provider)
+                before = self.target.read_bytes()
+                self.assertFalse(mcp.mcp_status(manifest)[0])
+                for dry_run in (True, False):
+                    changed, runner = self.sync(manifest, dry_run)
+                    self.assertFalse(changed)
+                    self.assertTrue(runner.failures)
+                    self.assert_preserved(before)
+                    self.assertEqual(path.read_bytes(), provider)
+
+    def test_policy_change_cannot_replace_another_requirements_named_provider(self) -> None:
+        original = {"url": "https://personal.example.test/mcp", "headers": {"X-Auth": "PERSONAL_TOKEN_FROM_ENV"}}
+        before = json.dumps({"mcpServers": {"docs": original}}).encode()
+        self.target.write_bytes(before)
+        manifest = self.manifest({
+            "docs": {"url": "https://docs.example.test/mcp", "instructions": False},
+            "other": {"url": original["url"]},
+        })
+        changed, runner = self.sync(manifest)
+        self.assertFalse(changed)
+        self.assertTrue(runner.failures)
+        self.assert_preserved(before)
+
+    def test_policy_change_does_not_take_another_accounts_healthy_alias(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        first = {**remote, "instructions": False, "headers": {"Authorization": "FIRST_TOKEN_FROM_ENV"}}
+        second = {**remote, "instructions": True, "headers": {"Authorization": "SECOND_TOKEN_FROM_ENV"}}
+        manifest = self.manifest({"first": first, "second": second})
+        self.target.write_text(json.dumps({"mcpServers": {"personal": second}}), encoding="utf-8")
+        self.assertTrue(self.sync(manifest)[0])
+        self.assertEqual(json.loads(self.target.read_bytes())["mcpServers"], {"first": first, "personal": second})
+        self.assertTrue(mcp.mcp_status(manifest)[0])
+
+    def test_sync_preserves_priority_of_user_aliases_with_different_policies(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        quiet = {**remote, "instructions": False}
+        manifest = self.manifest({"docs": quiet, "local": {"command": "tools"}})
+        self.target.write_text(json.dumps({"mcpServers": {
+            "z-first": quiet, "a-second": {**remote, "instructions": True},
+        }}), encoding="utf-8")
+        self.assertTrue(self.sync(manifest)[0])
+        self.assertTrue(mcp.mcp_status(manifest)[0])
+
+    def test_shadowed_policy_cannot_satisfy_an_explicit_requirement(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        manifest = self.manifest({"docs": {**remote, "instructions": False}})
+        for shadowed in (remote, {**remote, "instructions": False}):
+            with self.subTest(shadowed=shadowed):
+                before = json.dumps({"mcpServers": {
+                    "personal": {**remote, "instructions": True},
+                    "docs": shadowed,
+                }}).encode()
+                self.target.write_bytes(before)
+                self.assertFalse(mcp.mcp_status(manifest)[0])
+                self.assertTrue(self.sync(manifest)[1].failures)
+                self.assert_preserved(before)
+
     def test_ambiguous_writable_stdio_aliases_conflict_without_mutation(self) -> None:
         self.target.write_text(json.dumps({"mcpServers": {
             "first-alias": {"command": "python3", "args": ["-m", "fixture_server"], "timeout": 5},

@@ -181,6 +181,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_mcp.add_argument("--cwd", help="Working directory for stdio servers")
     add_mcp.add_argument("--timeout", type=int, metavar="SECONDS", help="Server timeout in non-negative seconds")
+    add_mcp.add_argument(
+        "--instructions", choices=["true", "false"],
+        help="Include server instructions in OMP's prompt; omit to leave the provider setting unmanaged",
+    )
 
     remove = register("Customize your stack", "remove", "Remove an entry and optionally uninstall it")
     remove_sub = remove.add_subparsers(dest="kind", required=True)

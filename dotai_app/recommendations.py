@@ -396,7 +396,7 @@ def _change_label(change: dict[str, Any]) -> str:
     if section == "mcpServers":
         server = change["after"] if change["after"] is not None else change["before"]
         transport = server.get("type", "http" if "url" in server else "stdio")
-        return f"MCP server {item_id} ({transport})"
+        return f"MCP server {item_id} ({transport}){terminal.mcp_instruction_label(server)}"
     return f"OMP extension {item_id}"
 
 

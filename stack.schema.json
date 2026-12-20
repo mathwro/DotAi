@@ -192,6 +192,7 @@
             "env": {"type": "object", "additionalProperties": {"type": "string"}},
             "cwd": {"type": "string"},
             "enabled": {"type": "boolean"},
+            "instructions": {"type": "boolean"},
             "timeout": {"type": "integer", "minimum": 0}
           },
           "additionalProperties": true
@@ -205,6 +206,7 @@
             "url": {"type": "string", "format": "uri", "pattern": "^https?://"},
             "headers": {"type": "object", "additionalProperties": {"type": "string"}},
             "enabled": {"type": "boolean"},
+            "instructions": {"type": "boolean"},
             "timeout": {"type": "integer", "minimum": 0}
           },
           "additionalProperties": true

@@ -89,6 +89,16 @@ After the migration, future `./dotai.py apply` runs use `~/.agents/skills/`. `ap
 
 ## Add a remote MCP server
 
+`add mcp` accepts `--instructions false` or `--instructions true` for remote and stdio servers. For example, to keep Context7 tools available without its server instruction block:
+
+```sh
+./dotai.py add mcp context7 --url https://mcp.context7.com/mcp --instructions false
+./dotai.py plan --only mcp
+./dotai.py apply --only mcp
+```
+
+Repeat existing headers and options when replacing a declaration. Omit `--instructions` to leave the provider's policy unmanaged, not to reset it. Restart OMP after applying. This setting does not remove tool descriptions or override harness or project rules. It does not change other servers: if you opt out for only one documentation provider, the other may still supply instructions.
+
 ```sh
 ./dotai.py add mcp example --url https://example.com/mcp
 ```

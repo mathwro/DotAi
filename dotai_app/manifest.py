@@ -226,8 +226,9 @@ def validate_mcp_server(server: Any, path: str) -> None:
             raise runtime.DotAiError(f"Manifest '{path}.headers' must map names to strings")
     else:
         raise runtime.DotAiError(f"Manifest '{path}.type' must be 'stdio', 'http', or 'sse'")
-    if "enabled" in server and not isinstance(server["enabled"], bool):
-        raise runtime.DotAiError(f"Manifest '{path}.enabled' must be a boolean")
+    for field in ("enabled", "instructions"):
+        if field in server and not isinstance(server[field], bool):
+            raise runtime.DotAiError(f"Manifest '{path}.{field}' must be a boolean")
     if "timeout" in server and (
         isinstance(server["timeout"], bool)
         or not isinstance(server["timeout"], int)
