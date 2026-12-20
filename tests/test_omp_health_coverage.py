@@ -38,6 +38,12 @@ def save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value))
 
+if args == ["config", "get", "secrets.enabled", "--json"]:
+    config = load(home / ".omp" / "test-global.json")
+    if "secrets.enabled" not in config:
+        sys.exit(2)
+    print(json.dumps({"value": config["secrets.enabled"]}))
+    sys.exit(0)
 if args == ["config", "get", "extensions", "--json"]:
     if "OMP_TEST_CONFIG_OUTPUT" in os.environ:
         print(os.environ["OMP_TEST_CONFIG_OUTPUT"])
@@ -386,6 +392,32 @@ class OmpHealthCoverageTests(unittest.TestCase):
                 missing = self.run_cli("doctor", platform=platform)
                 self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
                 self.assertIn(f"[FAIL] {manager}", missing.stdout)
+
+    def test_doctor_checks_effective_hide_secrets_only_for_selected_recipe(self) -> None:
+        step = ["omp", "config", "set", "secrets.enabled", "on"]
+        configure = {"default": [step], "linux": []}
+        self.manifest["packages"] = [{
+            "name": "Fixture tool", "check": [sys.executable, "--version"],
+            "install": {}, "configure": configure,
+        }]
+        unmanaged = self.run_cli("doctor")
+        self.assertEqual(unmanaged.returncode, 0, unmanaged.stdout)
+        self.assertNotIn("Hide Secrets", unmanaged.stdout)
+        del configure["linux"]
+        for requested, effective, badge in (
+            ("on", "on", "OK"), ("on", "auto", "DRIFT"), ("on", "off", "DRIFT"),
+            ("auto", "auto", "OK"), ("on", True, "FAIL"), ("on", None, "FAIL"),
+            ("true", "on", "DRIFT"),
+        ):
+            with self.subTest(requested=requested, effective=effective):
+                step[-1] = requested
+                config = {} if effective is None else {"secrets.enabled": effective}
+                self.write_json(self.config_path, config)
+                result = self.run_cli("doctor")
+                self.assertEqual(result.returncode, int(badge != "OK"), result.stdout + result.stderr)
+                self.assertIn(f"[{badge}] Hide Secrets", result.stdout)
+                self.assertNotIn("<redacted>", result.stdout)
+                self.assertEqual(self.read_json(self.config_path), config)
 
     def test_generic_linux_doctor_needs_no_manager_and_retains_stack_failures(self) -> None:
         result = self.run_cli("doctor")

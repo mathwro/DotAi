@@ -114,6 +114,25 @@ def configured_omp_values(runner: runtime.Runner, keys: Iterable[str]) -> dict[s
     return {key: configured_omp_value(runner, key) for key in keys}
 
 
+def hide_secrets_status(manifest: dict[str, Any], runner: runtime.Runner) -> tuple[str, str] | None:
+    requested = None
+    for package in manifest["packages"]:
+        for step in runtime.selected(package.get("configure", []), runner.platform):
+            if len(step) == 5 and step[:4] == ["omp", "config", "set", "secrets.enabled"]:
+                requested = step[4]
+    if requested is None:
+        return None
+    modes = ("on", "auto", "off")
+    if requested not in modes:
+        return "DRIFT", "unsupported recipe; review recommendations or use on, auto or off"
+    effective = configured_omp_value(runner, "secrets.enabled")
+    if effective not in modes:
+        return "FAIL", "cannot verify secrets.enabled; check OMP 19.4.2 or newer is available"
+    if effective != requested:
+        return "DRIFT", f"expected {requested}, effective {effective}; check overrides or apply the recipe"
+    return "OK", f"effective mode: {effective}"
+
+
 def configured_omp_extensions(runner: runtime.Runner) -> list[str] | None:
     value = configured_omp_value(runner, "extensions")
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):

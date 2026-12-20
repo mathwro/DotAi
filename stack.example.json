@@ -65,7 +65,7 @@
         "linux": [["omp", "update"]]
       },
       "configure": {
-        "default": [["omp", "config", "set", "secrets.enabled", "true"]]
+        "default": [["omp", "config", "set", "secrets.enabled", "on"]]
       }
     },
     {

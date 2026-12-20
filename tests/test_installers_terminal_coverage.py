@@ -323,8 +323,8 @@ if args == ['--version']:
 elif args == ['update']:
     state['version'] = '1.1.0'
     path.write_text(json.dumps(state))
-elif args == ['config', 'set', 'secrets.enabled', 'true']:
-    state['secrets.enabled'] = True
+elif args == ['config', 'set', 'secrets.enabled', 'on']:
+    state['secrets.enabled'] = 'on'
     path.write_text(json.dumps(state))
 else:
     sys.exit(2)
@@ -334,7 +334,7 @@ else:
             with contextlib.redirect_stdout(io.StringIO()):
                 packages.reconcile_packages({"packages": [example_package("Oh My Pi")]}, runner, "update")
             self.assertEqual(runner.failures, [])
-            self.assertEqual(json.loads(state.read_text()), {"version": "1.1.0", "custom": "keep", "secrets.enabled": True})
+            self.assertEqual(json.loads(state.read_text()), {"version": "1.1.0", "custom": "keep", "secrets.enabled": "on"})
             self.assertFalse((fixture.root / "downloaded-target").exists())
 
 

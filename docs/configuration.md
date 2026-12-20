@@ -107,7 +107,15 @@ When a package operation requires a missing Scoop or Homebrew installation, inte
 
 On Windows, DotAi uses a process-only PowerShell execution policy for setup. It does not change user or machine policy. If Scoop is found but cannot run, check `scoop --version` and your organization's PowerShell policy before retrying. DotAi refreshes the machine and user `PATH` so newly installed shims are visible to later commands, preserving inherited entries without accumulating duplicate registry paths.
 
-The Pi extension is independent of RTK's optional Codex integration. DotAi also enables OMP's **Hide Secrets** privacy setting (`secrets.enabled`) during installation and updates, so configured secrets are obfuscated before prompts are sent to providers.
+The Pi extension is independent of RTK's optional Codex integration.
+
+### OMP Hide Secrets
+
+The recommended recipe sets `secrets.enabled` to `on` during installation and updates. This requires [OMP 19.4.2](https://github.com/can1357/oh-my-pi/blob/v19.4.2/packages/coding-agent/src/secrets/settings.ts) or newer. `on` adds scanning for environment secrets, configured secrets and credential patterns to `auto`'s pasted and saved secret protection. `off` disables protection. This redacts supported content sent to model providers; it does not sandbox tools, extensions or MCP servers.
+
+If your recipe still passes `true`, update OMP first, then review `./dotai.py recommendations` and accept the Oh My Pi change with `./dotai.py recommendations apply`, or change just that argument to `on` in your own recipe. OMP can migrate a saved boolean, but the new CLI expects a mode when setting it. Run `./dotai.py apply --only packages` and then `./dotai.py doctor`.
+
+`doctor` checks the effective mode in the current OMP context against the selected platform's explicit `omp config set secrets.enabled` step. A legacy recipe or mismatched mode reports `DRIFT`; an unreadable or unsupported setting reports `FAIL`. Check for project or environment overrides if the effective mode differs. Removing the step leaves the setting unmanaged and skips this check.
 
 ## Optional Graphify
 
