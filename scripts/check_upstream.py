@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Maintainer upstream drift checker for OMP routing and Linux package sources."""
+"""Maintainer upstream drift checker for routing, package sources and runtime requirements."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from dotai_app import manifest as manifests
 from dotai_app import releases
 from dotai_app import routing as model_routing
 from dotai_app import runtime
+from dotai_app import skills
 from dotai_app import terminal
 
 
@@ -666,6 +667,33 @@ def check_bootstrap_sources(timeout: int) -> dict[str, Any]:
     return {"status": "FAIL" if errors else "OK", "errors": errors}
 
 
+def check_skills_engine(metadata_file: Path | None, timeout: int) -> dict[str, Any]:
+    expected = f">={skills.SKILLS_NODE_MINIMUM}"
+    try:
+        if metadata_file is not None:
+            payload = load_json_file(metadata_file)
+        else:
+            payload = fetch_json("https://registry.npmjs.org/skills/latest", timeout=timeout)
+        engines = payload.get("engines") if isinstance(payload, dict) else None
+        node = engines.get("node") if isinstance(engines, dict) else None
+        if not isinstance(node, str) or not node.strip():
+            raise runtime.DotAiError("Missing or invalid engines.node in npm metadata")
+    except runtime.DotAiError as exc:
+        return {"status": "FAIL", "message": f"Cannot verify skills@latest: {exc}"}
+
+    # Review any change in range shape rather than guessing npm semver equivalence.
+    node = " ".join(node.split())
+    message = f"skills@latest engines.node: {node}"
+    if node != expected:
+        message += f" (DotAi expects {expected}; review Node compatibility)"
+    return {
+        "status": "OK" if node == expected else "DRIFT",
+        "expected": expected,
+        "node": node,
+        "message": message,
+    }
+
+
 def _overall_status(statuses: list[str]) -> str:
     if "FAIL" in statuses:
         return "FAIL"
@@ -736,6 +764,11 @@ def render_human_report(report: dict[str, Any]) -> None:
         if not errors:
             terminal.say(f"  {terminal.badge('OK')} OMP installer and signing assets available; uv installer digest present")
 
+    if "skills" in report:
+        engine = report["skills"]
+        terminal.say(terminal.heading("Skills Node.js Requirement"))
+        terminal.say(f"  {terminal.badge(engine['status'])} {engine['message']}")
+
 
 def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> None:
     lines = [f"## Upstream Drift Check: `{report['status']}`", ""]
@@ -782,6 +815,12 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
         lines.extend(f"- **FAIL**: {err}" for err in sources["errors"])
         lines.append("")
 
+    if "skills" in report:
+        engine = report["skills"]
+        lines.append(f"### Skills Node.js Requirement (`{engine['status']}`)")
+        lines.append(f"- {engine['message']}")
+        lines.append("")
+
     try:
         with summary_path.open("a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
@@ -791,7 +830,7 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verify DotAi routing recommendations and Linux package sources against upstream."
+        description="Verify routing, Linux package sources and Skills runtime requirements against upstream."
     )
     parser.add_argument(
         "--check-routing",
@@ -809,9 +848,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Check upstream OMP and uv Linux bootstrap sources without running installers",
     )
     parser.add_argument(
+        "--check-skills",
+        action="store_true",
+        help="Compare skills@latest engines.node with DotAi's Node.js minimum",
+    )
+    parser.add_argument("--skills-file", type=Path, help="Offline skills@latest npm metadata fixture")
+    parser.add_argument(
         "--fail-on-outdated",
         action="store_true",
-        help="Exit nonzero when upstream publishes a newer RTK release than pinned",
+        help="Exit nonzero for newer pinned RTK releases or changed Skills Node.js requirements",
     )
     parser.add_argument(
         "--verify-tarballs",
@@ -873,7 +918,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     terminal.configure_color("never" if args.json else args.color)
 
-    run_all = not (args.check_routing or args.check_rtk or args.check_bootstraps)
+    run_all = not (args.check_routing or args.check_rtk or args.check_bootstraps or args.check_skills)
 
     report: dict[str, Any] = {}
     statuses: list[str] = []
@@ -903,6 +948,10 @@ def main(argv: list[str] | None = None) -> int:
         if run_all or args.check_bootstraps:
             report["bootstraps"] = check_bootstrap_sources(args.timeout)
             statuses.append(report["bootstraps"]["status"])
+
+        if run_all or args.check_skills:
+            report["skills"] = check_skills_engine(args.skills_file, args.timeout)
+            statuses.append(report["skills"]["status"])
     except runtime.DotAiError as exc:
         if args.json:
             print(json.dumps({"status": "FAIL", "error": str(exc)}, indent=2))

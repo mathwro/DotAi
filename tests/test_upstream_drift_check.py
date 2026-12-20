@@ -538,6 +538,9 @@ class UpstreamDriftCheckTests(unittest.TestCase):
     def bootstrap_sources(self):
         installer = b"#!/bin/sh\nset -e\n"
         return {
+            "https://registry.npmjs.org/skills/latest": json.dumps({
+                "version": "99.0.0", "engines": {"node": f">={check_upstream.skills.SKILLS_NODE_MINIMUM}"}
+            }).encode(),
             "https://omp.sh/install": installer,
             "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh": installer,
             "https://build.stencil.so/api/products/omp/latest/linux-x86_64?channel=stable": b'{"version":"9.1.0"}',
@@ -576,6 +579,24 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertIn("OMP: offline", out)
         self.assertIn("uv: offline", out)
 
+    def test_skills_engine_change_respects_drift_exit_policy(self) -> None:
+        fixture = self.write_json(self.root / "skills.json", {"engines": {"node": ">=24.0.0"}})
+        args = ("--check-skills", "--skills-file", str(fixture))
+        code, out, _ = self.run_cli(*args)
+        self.assertEqual(code, 0)
+        self.assertIn("[DRIFT]", out)
+        self.assertIn(">=24.0.0", out)
+        code, out, _ = self.run_cli(*args, "--fail-on-outdated", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["status"], "DRIFT")
+
+    def test_skills_unavailable_or_invalid_is_not_confirmed_drift(self) -> None:
+        for response in (check_upstream.runtime.DotAiError("offline"), b'{"engines":{}}', b"not JSON"):
+            with self.subTest(response=response), mock.patch.object(check_upstream, "fetch_bytes", side_effect=[response]):
+                code, out, _ = self.run_cli("--check-skills", "--json")
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(out)["skills"]["status"], "FAIL")
+
     def test_combined_json_output_and_github_headers_honor_tokens(self) -> None:
         sources = self.bootstrap_sources()
         patch = mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url])
@@ -609,6 +630,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertEqual(payload["status"], "DRIFT")
         self.assertEqual(payload["routing"]["status"], "OK")
         self.assertEqual(payload["bootstraps"]["status"], "OK")
+        self.assertEqual(payload["skills"]["status"], "OK")
         self.assertEqual(payload["rtk"]["status"], "DRIFT")
         self.assertEqual(payload["rtk"]["pinnedTag"], "v0.50.0")
         self.assertEqual(payload["rtk"]["latestTag"], "v1.2.0")
@@ -656,6 +678,8 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertIn("Upstream Drift Check: `DRIFT`", summary_text)
         self.assertIn(NEWER_X86_DIGEST, summary_text)
         self.assertIn("Linux Bootstrap Sources (`OK`)", summary_text)
+        self.assertIn("skills@latest", summary_text)
+        self.assertIn(f">={check_upstream.skills.SKILLS_NODE_MINIMUM}", summary_text)
 
         bad_code, bad_out, bad_err = self.run_cli(
             "--check-routing",

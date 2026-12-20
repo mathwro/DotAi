@@ -120,6 +120,8 @@ Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit o
 
 ### Upstream drift check
 
+Run `rtk python3 scripts/check_upstream.py --check-skills` to compare the npm `skills@latest` declaration `engines.node` with `>=` plus DotAi's `SKILLS_NODE_MINIMUM`. The scheduled check includes this comparison. A new package version alone is `OK`. A changed range is `DRIFT` (exit `1` with `--fail-on-outdated`, otherwise `0`): review compatibility before changing the minimum. Registry outages, unreadable metadata and missing declarations are `FAIL` (exit `1`), not evidence of a changed requirement. Add `--skills-file path/to/metadata.json` to check a saved npm response offline.
+
 The scheduled check covers the upstream Oh My Pi model catalog, the Linux `RTK` release recipe and Linux bootstrap sources. Run `--check-bootstraps` alone to compare `omp.sh/install` with its repository copy, sample the stable Linux x86_64 manifest and signature for availability, and check that the latest uv release lists `uv-installer.sh` with a SHA-256 digest. These checks do not read local recipes, execute installers, authenticate signatures or flag routine version changes.
 
 ```sh
