@@ -128,18 +128,48 @@ class McpCoverageTests(unittest.TestCase):
                     self.assertIn(str(self.target), str(failure.exception))
         self.assert_preserved(original)
 
+    def test_project_and_foreign_credentials_never_satisfy_global_requirements(self) -> None:
+        required = {"url": "https://managed.example.test/mcp"}
+        manifest = self.manifest({"managed": required})
+        alias = {"local": {**required, "headers": {"Authorization": "LOCAL_TOKEN_FROM_ENV"}}}
+        for path, section in (
+            (runtime.ROOT / ".omp/mcp.json", "mcpServers"),
+            (runtime.ROOT / ".mcp.json", "mcpServers"),
+            (self.home / ".cursor/mcp.json", "mcpServers"),
+            (self.home / ".config/opencode/opencode.json", "mcp"),
+        ):
+            with self.subTest(path=path):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                original = json.dumps({section: alias})
+                path.write_text(original, encoding="utf-8")
+                self.assertFalse(mcp.mcp_status(manifest)[0])
+                self.assertTrue(self.sync(manifest, True)[0])
+                self.assertFalse(self.target.exists())
+                self.assertTrue(self.sync(manifest, False)[0])
+                self.assertEqual(json.loads(self.target.read_bytes())["mcpServers"], {"managed": required})
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+                self.target.unlink()
+                path.unlink()
+
+    def test_primary_name_and_denylist_override_compatibility_alias(self) -> None:
+        required = {"url": "https://managed.example.test/mcp"}
+        manifest = self.manifest({"managed": required})
+        self.target.with_name(".mcp.json").write_text(json.dumps({"mcpServers": {"alias": required}}))
+        self.target.write_text(json.dumps({"mcpServers": {"alias": {"url": "https://other.example.test"}}}))
+        self.assertFalse(mcp.mcp_status(manifest)[0])
+        self.target.write_text('{"disabledServers":["alias"]}')
+        self.assertFalse(mcp.mcp_status(manifest)[0])
+        self.assertTrue(self.sync(manifest, False)[1].failures)
+
     def test_bad_provider_files_do_not_block_healthy_discovery_or_get_rewritten(self) -> None:
-        self.target.write_bytes(b'{"mcpServers":{"invalid":null,"bad-args":{"command":"python3","args":null}}}')
-        original = self.target.read_bytes()
-        healthy_provider = self.home / ".config" / "opencode" / "opencode.json"
-        healthy_provider.parent.mkdir(parents=True)
-        healthy_provider.write_text(json.dumps({"mcp": {"healthy-alias": {
-            "type": "remote", "url": "https://healthy.example.test/mcp",
+        data = {"mcpServers": {"invalid": None, "bad-args": {"command": "python3", "args": None}}}
+        data["mcpServers"]["healthy-alias"] = {
+            "type": "http", "url": "https://healthy.example.test/mcp",
             "headers": {"Authorization": "HEALTHY_AUTH_FROM_ENV"},
-        }}}), encoding="utf-8")
-        healthy_bytes = healthy_provider.read_bytes()
-        broken = self.home / ".cursor" / "mcp.json"
-        broken.parent.mkdir(parents=True)
+        }
+        original = json.dumps(data).encode()
+        self.target.write_bytes(original)
+        broken = self.target.with_name(".mcp.json")
         bad_payloads = [b'{"mcpServers":', b"[]", b"null", b"\xff"]
         bad_payloads.extend(json.dumps({
             "disabledServers": disabled,
@@ -159,7 +189,6 @@ class McpCoverageTests(unittest.TestCase):
                     self.assertEqual(runner.failures, [])
                     self.assert_preserved(original)
                     self.assertEqual(broken.read_bytes(), payload)
-                    self.assertEqual(healthy_provider.read_bytes(), healthy_bytes)
                 unhealthy = self.manifest({"broken": {"type": "http", "url": "https://broken.example.test/mcp"}})
                 self.assertFalse(mcp.mcp_status(unhealthy)[0])
 
@@ -266,8 +295,7 @@ class McpCoverageTests(unittest.TestCase):
                     self.assertEqual(len(list(self.target.parent.glob("mcp.json.bak.*"))), 1)
 
     def test_external_only_required_credential_drift_remains_a_conflict(self) -> None:
-        provider = self.home / ".config" / "opencode" / "opencode.json"
-        provider.parent.mkdir(parents=True)
+        provider = self.target.with_name(".mcp.json")
         for section, transport, identity in (
             ("headers", "http", {"url": "https://managed.example.test/mcp"}),
             ("env", "stdio", {"command": "python3", "args": ["-m", "fixture_server"]}),
@@ -277,7 +305,7 @@ class McpCoverageTests(unittest.TestCase):
                 with self.subTest(section=section, current=current):
                     self.target.write_bytes(b'{"mcpServers":{"personal":{"url":"https://personal.example.test/mcp"}}}')
                     before = self.target.read_bytes()
-                    provider.write_text(json.dumps({"mcp": {"external-alias": {
+                    provider.write_text(json.dumps({"mcpServers": {"external-alias": {
                         **identity, section: current,
                     }}}), encoding="utf-8")
                     provider_bytes = provider.read_bytes()

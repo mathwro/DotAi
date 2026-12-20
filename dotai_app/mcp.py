@@ -19,30 +19,9 @@ def desired_mcp(manifest: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
 
 
 def mcp_config_paths(target: Path) -> list[Path]:
-    candidates = [
-        target,
-        runtime.home_dir() / ".omp" / "agent" / "mcp.json",
-        runtime.ROOT / ".omp" / "mcp.json",
-        runtime.ROOT / ".omp" / ".mcp.json",
-        runtime.ROOT / "mcp.json",
-        runtime.ROOT / ".mcp.json",
-        runtime.home_dir() / ".config" / "opencode" / "opencode.json",
-        runtime.ROOT / "opencode.json",
-        runtime.home_dir() / ".cursor" / "mcp.json",
-        runtime.ROOT / ".cursor" / "mcp.json",
-        runtime.home_dir() / ".vscode" / "mcp.json",
-        runtime.ROOT / ".vscode" / "mcp.json",
-        runtime.home_dir() / ".claude" / "mcp.json",
-        runtime.ROOT / ".claude" / "mcp.json",
-    ]
-    unique: list[Path] = []
-    seen: set[Path] = set()
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if resolved not in seen:
-            seen.add(resolved)
-            unique.append(candidate)
-    return unique
+    if target.name in ("mcp.json", ".mcp.json"):
+        return [target.with_name("mcp.json"), target.with_name(".mcp.json")]
+    return [target]
 
 
 def load_mcp_config(path: Path) -> dict[str, Any]:
@@ -62,6 +41,8 @@ def load_mcp_config(path: Path) -> dict[str, Any]:
 
 def discover_mcp_servers(target: Path) -> list[tuple[str, dict[str, Any], Path, str, bool]]:
     discovered: list[tuple[str, dict[str, Any], Path, str, bool]] = []
+    seen: set[str] = set()
+    disabled: set[str] = set()
     for path in mcp_config_paths(target):
         if not path.is_file():
             continue
@@ -69,15 +50,13 @@ def discover_mcp_servers(target: Path) -> list[tuple[str, dict[str, Any], Path, 
             config = load_mcp_config(path)
         except (OSError, runtime.DotAiError):
             continue
-        disabled = set(config.get("disabledServers", []))
-        for section in ("mcpServers", "servers", "mcp"):
-            servers = config.get(section)
-            if not isinstance(servers, dict):
+        disabled.update(config.get("disabledServers", []))
+        for name, server in config.get("mcpServers", {}).items():
+            if name in seen or not isinstance(server, dict):
                 continue
-            for name, server in servers.items():
-                if not isinstance(server, dict):
-                    continue
-                discovered.append((name, server, path, section, name not in disabled and server.get("enabled") is not False))
+            seen.add(name)
+            enabled = name not in disabled and server.get("enabled") is not False
+            discovered.append((name, server, path, "mcpServers", enabled))
     return discovered
 
 
@@ -153,7 +132,7 @@ def sync_mcp(
             if (entry[2], entry[3], entry[0]) not in used
             and not (entry[2] == target and entry[3] == "mcpServers" and entry[0] in mcp["servers"] and entry[0] != name)
         ]
-        if required.get("enabled") is False or any(
+        if name in existing.get("disabledServers", []) or required.get("enabled") is False or any(
             not enabled and (alias == name or server_identity_matches(found, required))
             for alias, found, _, _, enabled in discovered
         ):
@@ -179,7 +158,7 @@ def sync_mcp(
             if candidates:
                 alias = candidates[0][0]
         if alias is None:
-            if any(server_identity_matches(found, required) for _, found, _, _, _ in available):
+            if any(alias == name or server_identity_matches(found, required) for alias, found, _, _, _ in available):
                 conflicts.append(name)
                 continue
             servers[name] = required

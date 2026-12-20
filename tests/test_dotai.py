@@ -531,14 +531,12 @@ class DotAiTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            opencode = home / ".config" / "opencode" / "opencode.json"
-            opencode.parent.mkdir(parents=True)
-            opencode.write_text(
+            target.with_name(".mcp.json").write_text(
                 json.dumps(
                     {
-                        "mcp": {
+                        "mcpServers": {
                             "microsoft-learn": {
-                                "type": "remote",
+                                "type": "http",
                                 "url": "https://learn.microsoft.com/api/mcp",
                                 "enabled": True,
                             }
@@ -635,15 +633,15 @@ class DotAiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             target = home / ".omp" / "agent" / "mcp.json"
-            provider = home / ".config" / "opencode" / "opencode.json"
+            provider = target.with_name(".mcp.json")
             provider.parent.mkdir(parents=True)
             provider.write_text(
                 json.dumps(
                     {
                         "disabledServers": ["disabled-alias"],
-                        "mcp": {
+                        "mcpServers": {
                             "disabled-alias": {
-                                "type": "remote", "url": "https://mcp.context7.com/mcp"
+                                "type": "http", "url": "https://mcp.context7.com/mcp"
                             }
                         },
                     }
@@ -763,14 +761,13 @@ class DotAiTests(unittest.TestCase):
                 "managed": {"url": "https://managed.example/mcp", "timeout": 30}
             }
             with mock.patch.dict(os.environ, {"DOTAI_HOME": str(home)}), contextlib.redirect_stdout(io.StringIO()):
-                for dry_run in (True, False):
-                    with self.subTest(dry_run=dry_run):
-                        runner = runtime.Runner("ubuntu", dry_run=dry_run)
-                        self.assertFalse(mcp_config.sync_mcp(manifest, runner))
-                        self.assertTrue(runner.failures)
-                        self.assertFalse(mcp_config.mcp_status(manifest)[0])
-                        self.assertEqual(target.read_text(encoding="utf-8"), original)
-                        self.assertEqual(list(target.parent.glob("mcp.json.bak.*")), [])
+                self.assertFalse(mcp_config.mcp_status(manifest)[0])
+                self.assertTrue(mcp_config.sync_mcp(manifest, runtime.Runner("ubuntu")))
+                expected = json.loads(original)
+                expected["mcpServers"].update(manifest["mcp"]["servers"])
+                updated = json.loads(target.read_text(encoding="utf-8"))
+                for key, value in expected.items():
+                    self.assertEqual(updated[key], value)
 
     def test_mcp_sync_ignores_malformed_args_on_unrelated_disabled_server(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
