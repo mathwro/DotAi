@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Maintainer upstream drift checker for routing, package sources and runtime requirements."""
+"""Maintainer drift checks for OMP contracts, package sources and runtime requirements."""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ from dotai_app import terminal
 
 
 OMP_MAIN = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/"
+OMP_SRC = OMP_MAIN + "packages/coding-agent/src/"
+SUMMARY_CHECKS = (("skills", "Skills CLI"), ("mcp", "OMP MCP Discovery"), ("reviewers", "OMP Reviewers"))
 OMP_DISCOVERY_URL = OMP_MAIN + "packages/coding-agent/src/discovery/builtin.ts"
 OMP_MCP_DOC_URL = OMP_MAIN + "docs/mcp-config.md"
 OMP_CONNECTION_URL = OMP_MAIN + "packages/coding-agent/src/capability/mcp.ts"
@@ -705,14 +707,158 @@ def check_mcp_discovery(timeout: int) -> dict[str, str]:
     return {"status": "OK", "message": "Native user files, connection equivalence and foreign home exclusions match"}
 
 
+def _compact_ts(text: str) -> str:
+    # Keep spaces inside flag names and string values significant.
+    return re.sub(
+        r"""('[^'\n]*'|"[^"\n]*")|//[^\n]*|/\*[\s\S]*?\*/|\s+""",
+        lambda m: f"'{m[1][1:-1]}'" if m[1] else "",
+        text,
+    )
+
+
+def _reviewer_changes(name: str, prompt: str) -> list[str]:
+    # Only the bundled prompts' indented mappings and inline lists, not arbitrary user YAML.
+    parts = re.split(r"^---\s*$", prompt, maxsplit=2, flags=re.M)
+    if len(parts) != 3 or parts[0].strip():
+        return [f"{name} frontmatter"]
+    fields = {}
+    parents: list[tuple[int, str]] = []
+    for line in parts[1].splitlines():
+        field = re.fullmatch(r"( *)([\w-]+):\s*(.*)", line)
+        if not field:
+            continue
+        indent, key, value = field.groups()
+        while parents and parents[-1][0] >= len(indent):
+            parents.pop()
+        path = parents[-1][1] + "." + key if parents else key
+        if path in fields:
+            return [f"{name} duplicate field"]
+        fields[path] = value.strip("'\"")
+        if not value:
+            parents.append((len(indent), path))
+
+    ordinary = name == "reviewer"
+    tools = {"read", "find", "grep", "glob", "lsp", "ast_grep"}
+    finding = "output.optionalProperties.findings.elements.properties."
+    if ordinary:
+        tools.update(("bash", "web_search"))
+        scope = ("introduced in patch", "bash read-only", "never edit files")
+        expected = {
+            "output.properties.overall_correctness.enum": "[correct,incorrect]",
+            "output.properties.explanation.type": "string",
+            "output.properties.confidence.type": "number",
+            finding + "title.type": "string",
+            finding + "body.type": "string",
+            finding + "confidence.type": "number",
+            finding + "priority.type": "number",
+            finding + "file_path.type": "string",
+            finding + "line_start.type": "number",
+            finding + "line_end.type": "number",
+        }
+    else:
+        scope = ("assigned repository scope only", "do not edit", "or make network calls")
+        expected = {
+            "output.properties.coverage_summary.type": "string",
+            "output.optionalProperties.reviewed_paths.elements.type": "string",
+            "output.optionalProperties.deferred.elements.properties.reason.type": "string",
+            finding + "title.type": "string",
+            finding + "summary.type": "string",
+            finding + "confidence.enum": "[high,medium,low]",
+            finding + "severity.enum": "[critical,high,medium,low,informational]",
+            finding + "locations.elements.properties.path.type": "string",
+            finding + "locations.elements.properties.start_line.type": "number",
+            finding + "evidence.elements.properties.explanation.type": "string",
+        }
+    body = " ".join(parts[2].lower().split())
+    declared = fields.get("tools", "").removeprefix("[").removesuffix("]")
+    checks = {
+        "name": fields.get("name") == name,
+        "scope": all(phrase in body for phrase in scope),
+        "tools": {tool.strip(" '\"") for tool in declared.split(",")} == tools,
+        "MCP policy": "mcp" not in fields,
+        "delegation": fields.get("spawns") == ("scout" if ordinary else None),
+        "model": fields.get("model") == ("@slow" if ordinary else None),
+        "output": "structured" not in fields and all(
+            fields.get(key, "").replace(" ", "") == value for key, value in expected.items()
+        ),
+    }
+    return [f"{name} {label}" for label, valid in checks.items() if not valid]
+
+
+def check_reviewers(timeout: int) -> dict[str, str]:
+    def source(path: str) -> str:
+        text = fetch_bytes(OMP_SRC + path, timeout=timeout).decode()
+        if not text.strip() or text.lstrip().startswith("<"):
+            raise runtime.DotAiError(f"Missing OMP source: {path}")
+        return text if path.endswith(".md") else _compact_ts(text)
+
+    changes = []
+    try:
+        registry = source("task/agents.ts")
+        definitions = registry.partition("EMBEDDED_AGENT_DEFS")[2].partition("=[")[2].partition("];")[0]
+        for name in ("reviewer", "security-reviewer"):
+            path = f"prompts/agents/{name}.md"
+            imported = re.search(r"import(\w+)from'\.\./" + re.escape(path) + "'", registry)
+            if not imported or not any(
+                set(entry.rstrip(",").split(",")) == {f"fileName:'{name}.md'", f"template:{imported[1]}"}
+                for entry in re.findall(r"\{([^{}]*)\}", definitions)
+            ):
+                changes.append(f"{name} registration")
+                continue
+            changes.extend(_reviewer_changes(name, source(path)))
+        discovery = source("task/discovery.ts")
+        spawn = source("task/spawn-policy.ts")
+        dispatch = source("task/structured-subagent.ts")
+        resolver = source("config/model-resolver.ts")
+    except (runtime.DotAiError, UnicodeError) as exc:
+        return {"status": "FAIL", "message": f"Cannot read OMP reviewer sources: {exc}"}
+
+    # Check order only where it determines precedence. Avoid matching unrelated prose or comments.
+    def ordered(text: str, *signals: str) -> bool:
+        start = 0
+        for signal in signals:
+            signal = _compact_ts(signal)
+            index = text.find(signal, start)
+            if index < 0:
+                return False
+            start = index + len(signal)
+        return True
+
+    if not ordered(
+        discovery, "loadBundledAgents().filter(", "if (seen.has(agent.name)) return false", "...loadedAgents, ...bundledAgents",
+    ):
+        changes.append("agent shadowing")
+    if not (
+        ordered(spawn, "function spawnDenial(", "!canSpawnAtDepth(", "resolveSpawnPolicy(session.getSessionSpawns())",
+                "!policy.enabled", "!policy.allowedAgents.includes(agent)")
+        and ordered(dispatch, "denial = spawnDenial(request.session, agentName,", "if (denial) throw")
+    ):
+        changes.append("parent spawn restrictions")
+    lookup, _, disabled = dispatch.partition("disabledAgents=cfgTaskDisabledAgents.get(")
+    if not ordered(lookup, "agent = getAgent(agents, agentName)", "if (!agent)", "throw"):
+        changes.append("missing agent guard")
+    if not ordered(disabled.partition("consteffectiveAgent=")[0], "if (disabledAgents.includes(agentName))", "throw"):
+        changes.append("disabled agent guard")
+    if not ordered(
+        dispatch, "if (!schemasAllowed)", "schema: request.outputSchema", "schema: agent.output", "schema: request.session.outputSchema",
+    ):
+        changes.append("output schema precedence")
+    if not (
+        all(signal in dispatch for signal in (
+            "agentModelOverrides=cfgTaskAgentModelOverrides.get(", "settingsOverride:agentModelOverrides[agentName]",
+            "agentModel:effectiveAgent.model", "activeModelPattern:parentActiveModelPattern", "resolveAgentModelSelection(modelResolution)",
+        ))
+        and ordered(resolver, "function resolveEffectiveAgentModelSelection(", "return {source: settingsOverride,",
+                    "return {source: agentModel,", "activeModelPattern?.trim() || fallbackModelPattern?.trim()")
+    ):
+        changes.append("model precedence")
+    if changes:
+        return {"status": "DRIFT", "message": "Review OMP reviewer contracts: " + ", ".join(changes)}
+    return {"status": "OK", "message": "Bundled reviewer and security-reviewer contracts match (upstream only)"}
+
+
 def _skills_policy_changes(revision: str, timeout: int) -> list[str]:
-    def compact(text: str) -> str:
-        # Keep spaces inside flag names and string values significant.
-        return re.sub(
-            r"""('[^'\n]*'|"[^"\n]*")|//[^\n]*|/\*[\s\S]*?\*/|\s+""",
-            lambda m: f"'{m[1][1:-1]}'" if m[1] else "",
-            text,
-        )
+    compact = _compact_ts
 
     def source(path: str) -> str:
         url = f"https://raw.githubusercontent.com/vercel-labs/skills/{revision}/src/{path}"
@@ -926,7 +1072,7 @@ def render_human_report(report: dict[str, Any]) -> None:
         if not errors:
             terminal.say(f"  {terminal.badge('OK')} OMP installer and signing assets available; uv installer digest present")
 
-    for key, title in (("skills", "Skills CLI"), ("mcp", "OMP MCP Discovery")):
+    for key, title in SUMMARY_CHECKS:
         if key not in report:
             continue
         engine = report[key]
@@ -979,7 +1125,7 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
         lines.extend(f"- **FAIL**: {err}" for err in sources["errors"])
         lines.append("")
 
-    for key, title in (("skills", "Skills CLI"), ("mcp", "OMP MCP Discovery")):
+    for key, title in SUMMARY_CHECKS:
         if key not in report:
             continue
         engine = report[key]
@@ -996,9 +1142,10 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verify OMP routing and MCP discovery, Linux package sources and Skills CLI compatibility."
+        description="Verify OMP routing, reviewers and MCP discovery, Linux package sources and Skills CLI compatibility."
     )
     parser.add_argument("--check-mcp", action="store_true", help="Check upstream OMP user MCP discovery")
+    parser.add_argument("--check-reviewers", action="store_true", help="Check upstream OMP reviewer definitions and delegation")
     parser.add_argument(
         "--check-routing",
         action="store_true",
@@ -1085,7 +1232,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     terminal.configure_color("never" if args.json else args.color)
 
-    run_all = not (args.check_routing or args.check_rtk or args.check_bootstraps or args.check_skills or args.check_mcp)
+    run_all = not (
+        args.check_routing or args.check_rtk or args.check_bootstraps
+        or args.check_skills or args.check_mcp or args.check_reviewers
+    )
 
     report: dict[str, Any] = {}
     statuses: list[str] = []
@@ -1123,6 +1273,10 @@ def main(argv: list[str] | None = None) -> int:
         if run_all or args.check_mcp:
             report["mcp"] = check_mcp_discovery(args.timeout)
             statuses.append(report["mcp"]["status"])
+
+        if run_all or args.check_reviewers:
+            report["reviewers"] = check_reviewers(args.timeout)
+            statuses.append(report["reviewers"]["status"])
     except runtime.DotAiError as exc:
         if args.json:
             print(json.dumps({"status": "FAIL", "error": str(exc)}, indent=2))

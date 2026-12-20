@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   upstream-drift:
-    name: Check OMP routing and MCP discovery, Linux sources and Skills Node.js requirements
+    name: Check OMP routing, reviewers and MCP discovery, Linux sources and Skills CLI
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

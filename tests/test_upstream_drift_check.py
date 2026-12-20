@@ -26,6 +26,135 @@ NEWER_X86_DIGEST = "a" * 64
 NEWER_ARM_DIGEST = "b" * 64
 SKILLS_REVISION = "ab" * 20
 SKILLS_SRC = f"https://raw.githubusercontent.com/vercel-labs/skills/{SKILLS_REVISION}/src/"
+OMP_SRC = check_upstream.OMP_MAIN + "packages/coding-agent/src/"
+
+
+def reviewer_sources() -> dict[str, bytes]:
+    return {
+        OMP_SRC + "task/agents.ts": b"""
+            import ordinary from '../prompts/agents/reviewer.md';
+            import security from '../prompts/agents/security-reviewer.md';
+            const EMBEDDED_AGENT_DEFS = [
+                {fileName: 'reviewer.md', template: ordinary},
+                {template: security, fileName: 'security-reviewer.md'},
+            ];
+        """,
+        OMP_SRC + "prompts/agents/reviewer.md": b"""---
+name: reviewer
+description: Code review specialist
+model: '@slow'
+spawns: scout
+tools: [bash, read, glob, ast_grep, grep, find, lsp, web_search]
+output:
+  properties:
+    overall_correctness:
+      enum: [correct, incorrect]
+    explanation:
+      type: string
+    confidence:
+      type: number
+  optionalProperties:
+    findings:
+      elements:
+        properties:
+          title:
+            type: string
+          body:
+            type: string
+          confidence:
+            type: number
+          priority:
+            type: number
+          file_path:
+            type: string
+          line_start:
+            type: number
+          line_end:
+            type: number
+---
+Introduced in patch. Bash read-only. Never edit files.
+""",
+        OMP_SRC + "prompts/agents/security-reviewer.md": b"""---
+name: security-reviewer
+description: Read-only security specialist
+tools: read, find, grep, glob, lsp, ast_grep
+output:
+  properties:
+    coverage_summary:
+      type: string
+  optionalProperties:
+    reviewed_paths:
+      elements:
+        type: string
+    deferred:
+      elements:
+        properties:
+          reason:
+            type: string
+    findings:
+      elements:
+        properties:
+          title:
+            type: string
+          summary:
+            type: string
+          confidence:
+            enum: [high, medium, low]
+          severity:
+            enum: [critical, high, medium, low, informational]
+          locations:
+            elements:
+              properties:
+                path:
+                  type: string
+                start_line:
+                  type: number
+          evidence:
+            elements:
+              properties:
+                explanation:
+                  type: string
+---
+Review assigned repository scope only. Do not edit, execute payloads, or make network calls.
+""",
+        OMP_SRC + "task/discovery.ts": b"""
+            const bundledAgents = loadBundledAgents().filter(agent => {
+                if (seen.has(agent.name)) return false;
+                return true;
+            });
+            return {agents: [...loadedAgents, ...bundledAgents]};
+        """,
+        OMP_SRC + "task/spawn-policy.ts": b"""
+            function spawnDenial(session, agent) {
+                if (!canSpawnAtDepth(maxDepth, depth)) return 'too deep';
+                const policy = resolveSpawnPolicy(session.getSessionSpawns());
+                if (!policy.enabled || (policy.allowedAgents !== null && !policy.allowedAgents.includes(agent))) return 'denied';
+            }
+        """,
+        OMP_SRC + "task/structured-subagent.ts": b"""
+            if (!schemasAllowed) return {schema: undefined};
+            if (Object.hasOwn(request, 'outputSchema')) return {schema: request.outputSchema};
+            if (agent.output !== undefined) return {schema: agent.output};
+            if (request.session.outputSchema !== undefined) return {schema: request.session.outputSchema};
+            const denial = spawnDenial(request.session, agentName, request.blockedAgent);
+            if (denial) throw new Error();
+            const agent = getAgent(agents, agentName);
+            if (!agent) throw new Error();
+            const disabledAgents = cfgTaskDisabledAgents.get(request.session.settings);
+            if (disabledAgents.includes(agentName)) throw new Error();
+            const agentModelOverrides = cfgTaskAgentModelOverrides.get(request.session.settings);
+            const modelResolution = {settingsOverride: agentModelOverrides[agentName],
+                agentModel: effectiveAgent.model, activeModelPattern: parentActiveModelPattern};
+            resolveAgentModelSelection(modelResolution);
+        """,
+        OMP_SRC + "config/model-resolver.ts": b"""
+            function resolveEffectiveAgentModelSelection(options) {
+                if (overridePatterns.length > 0) return {source: settingsOverride, patterns: overridePatterns};
+                if (!agentInheritsSessionModel) return {source: agentModel, patterns: configuredAgentPatterns};
+                const fallback = activeModelPattern?.trim() || fallbackModelPattern?.trim() || '';
+            }
+        """,
+    }
 
 
 def make_rtk_install_script(tag: str, x86_digest: str, arm_digest: str) -> str:
@@ -537,6 +666,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
     def bootstrap_sources(self):
         installer = b"#!/bin/sh\nset -e\n"
         return {
+            **reviewer_sources(),
             "https://registry.npmjs.org/skills/latest": json.dumps({
                 "version": "99.0.0", "gitHead": SKILLS_REVISION,
                 "engines": {"node": f">={check_upstream.skills.SKILLS_NODE_MINIMUM}"}
@@ -687,6 +817,60 @@ class UpstreamDriftCheckTests(unittest.TestCase):
                 self.assertEqual(code, int(status == "FAIL"))
                 self.assertEqual(self.run_cli("--check-mcp", "--fail-on-outdated")[0], 1)
 
+    def test_reviewer_drift_identifies_changed_contract_and_respects_exit_policy(self) -> None:
+        ordinary = "prompts/agents/reviewer.md"
+        security = "prompts/agents/security-reviewer.md"
+        dispatch = "task/structured-subagent.ts"
+        for path, before, after, signal in (
+            ("task/agents.ts", b"template: security", b"template: ordinary", "security-reviewer registration"),
+            ("task/agents.ts", b"template: ordinary", b"template: ordinaryOther", "reviewer registration"),
+            (ordinary, b"name: reviewer", b"name: critic", "reviewer name"),
+            (ordinary, b"Introduced in patch", b"All existing issues", "reviewer scope"),
+            (ordinary, b"Bash read-only", b"Bash unrestricted", "reviewer scope"),
+            (ordinary, b"@slow", b"@fast", "reviewer model"),
+            (ordinary, b"spawns: scout", b"spawns: *", "reviewer delegation"),
+            (ordinary, b"line_start:", b"line:", "reviewer output"),
+            (security, b"tools: read", b"tools: bash, read", "security-reviewer tools"),
+            (security, b"output:", b"mcp: none\noutput:", "security-reviewer MCP"),
+            (security, b"output:", b"spawns: scout\noutput:", "security-reviewer delegation"),
+            (security, b"output:", b"model: '@slow'\noutput:", "security-reviewer model"),
+            (security, b"Do not edit", b"May edit", "security-reviewer scope"),
+            (security, b"coverage_summary:", b"verdict:", "security-reviewer output"),
+            (security, b"evidence:", b"notes:", "security-reviewer output"),
+            (security, b"reason:", b"status:", "security-reviewer output"),
+            (security, b"start_line:\n                  type: number", b"start_line:\n                  type: string", "security-reviewer output"),
+            ("task/discovery.ts", b"return false", b"return true", "shadowing"),
+            ("task/spawn-policy.ts", b"!policy.allowedAgents.includes", b"policy.allowedAgents.includes", "spawn"),
+            (dispatch, b"if (denial)", b"if (false)", "spawn"),
+            (dispatch, b"if (!agent)", b"if (false)", "missing"),
+            (dispatch, b"if (!agent) throw new Error()", b"if (!agent) return fallback", "missing"),
+            (dispatch, b"if (disabledAgents.includes", b"if (!disabledAgents.includes", "disabled"),
+            (dispatch, b"schema: agent.output", b"schema: undefined", "schema precedence"),
+            (dispatch, b"agentModelOverrides[agentName]", b"undefined", "model precedence"),
+            ("config/model-resolver.ts", b"source: settingsOverride", b"source: agentModel", "model precedence"),
+        ):
+            sources = reviewer_sources()
+            url = OMP_SRC + path
+            sources[url] = sources[url].replace(before, after)
+            with self.subTest(path=path, before=before), mock.patch.object(
+                check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url],
+            ):
+                code, out, _ = self.run_cli("--check-reviewers", "--json")
+                self.assertEqual(code, 0, out)
+                report = json.loads(out)
+                self.assertEqual(report["status"], "DRIFT")
+                self.assertIn(signal, report["reviewers"]["message"])
+                code, out, _ = self.run_cli("--check-reviewers", "--fail-on-outdated")
+                self.assertEqual(code, 1)
+                self.assertIn(signal, out)
+
+    def test_unavailable_reviewer_sources_fail_without_claiming_contract_drift(self) -> None:
+        for response in (b"", b"\xff", b"<html>not found</html>", check_upstream.runtime.DotAiError("offline")):
+            with self.subTest(response=response), mock.patch.object(check_upstream, "fetch_bytes", side_effect=[response]):
+                code, out, _ = self.run_cli("--check-reviewers", "--json")
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(out)["reviewers"]["status"], "FAIL")
+
     def test_skills_formatting_and_unrelated_options_do_not_trigger_drift(self) -> None:
         sources = self.bootstrap_sources()
         for path, before, after in (
@@ -831,6 +1015,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertEqual(payload["bootstraps"]["status"], "OK")
         self.assertEqual(payload["skills"]["status"], "OK")
         self.assertEqual(payload["mcp"]["status"], "OK")
+        self.assertEqual(payload["reviewers"]["status"], "OK")
         self.assertEqual(payload["rtk"]["status"], "DRIFT")
         self.assertEqual(payload["rtk"]["pinnedTag"], "v0.50.0")
         self.assertEqual(payload["rtk"]["latestTag"], "v1.2.0")
@@ -878,6 +1063,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertIn("Upstream Drift Check: `DRIFT`", summary_text)
         self.assertIn(NEWER_X86_DIGEST, summary_text)
         self.assertIn("Linux Bootstrap Sources (`OK`)", summary_text)
+        self.assertIn("OMP Reviewers (`OK`)", summary_text)
         self.assertIn("skills@latest", summary_text)
         self.assertIn(SKILLS_REVISION, summary_text)
         self.assertIn("telemetry", summary_text)
