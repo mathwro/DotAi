@@ -14,6 +14,7 @@ stack.rtk.json       Optional RTK package and Pi extension, separate from the ba
 stack.json           Ignored, user-owned stack configuration
 stack.schema.json    JSON Schema for stack manifests
 routing-recommendations.json  Tracked provider/model routing recommendations
+lsp-recommendations.json      Language choices, server definitions and package recipes
 scripts/             Maintainer verification utilities (not part of the installed runtime)
 installers/          Installation recipes and public trust material used by the baseline
 docs/                User and contributor documentation
@@ -35,6 +36,10 @@ The Python entry point, manifests, and schema stay at the repository root becaus
 | `manifest.py` | Manifest validation, initialization, backups, and safe JSON writes |
 | `integrations.py` | Parse, persist, remove, and scope declared integrations (`add`, `remove`, `--only`, `--target`) |
 | `packages.py` | Package presence, minimum versions, and install/update decisions |
+| `lsp_catalog.py` | Language and server selection validation, shared package recipes |
+| `lsp.py` | Language-server selection, prerequisites, package reconciliation and reporting |
+| `lsp_config.py` | Non-destructive OMP user server overrides and configuration health |
+| `lsp_project.py` | Project suggestions, readiness and explicit navigation tests |
 | `skills.py` | Agent-scoped installation, ownership checks, health, retirement, and legacy migration |
 | `recommendations.py` | Plan, review, and apply recommended skill and baseline stack changes |
 | `state.py` | Reconciliation history and baseline recommendation ownership persistence |
@@ -113,6 +118,12 @@ When changing the manifest format or shared defaults, keep `stack.example.json`,
 Routing behavior tests use the shared synthetic catalog in `tests/test_dotai.py`, not current GPT or Claude versions. Keep expected provider precedence, fallback chains, and configuration effects explicit; do not calculate expected results with the production resolver. The repository catalog is validated separately and exercised for coverage of every managed role without pinning model IDs. Model refreshes should update `routing-recommendations.json` and the routing documentation, not the behavioral fixtures.
 
 Release-notice tests use explicit synthetic current and available versions, including numeric ordering, equal/older releases, and network failures. Keep these behavioral fixtures independent of `dotai_app/releases.py`'s release version and exact notice wording; verify a release's real version with `./dotai.py version` before tagging it.
+
+### Live language server checks
+
+**LSP integration** runs ty, native TypeScript, Bash and Marksman on LSP-related pull requests across Ubuntu, Windows and macOS. Tuesday at 06:27 UTC and **Run workflow** exercise every catalog server on those runners and an Arch Linux container. Ubuntu does not verify native WSL integration. The workflow reports failures independently of release publishing.
+
+Run `python scripts/check_lsp.py` (smoke) or `python scripts/check_lsp.py --full` **only on disposable machines** with the workflow prerequisites. Temporary manifests, projects and profiles isolate DotAi settings, but system package managers can install or upgrade real tools. Each server goes through selection, health, repeated installation, update and removal from management. Known-answer navigation tests use direct stdio, not OMP or a model provider.
 
 ### Publishing a release
 

@@ -35,6 +35,7 @@ python dotai.py status
 ## What you get
 
 - **Tools:** Oh My Pi, Graphify, GitHub CLI, Node.js, uv and curl. [RTK and automatic shell rewriting](docs/configuration.md#optional-rtk) and [project graph generation](docs/configuration.md#optional-graphify) are opt-in.
+- **Language servers:** [opt in by language](docs/extending.md#language-servers) with `./dotai.py lsp install python`. Normal updates maintain only your selections.
 - **Skills:** [development workflow](docs/extending.md#development-workflow), review, planning and web development. The branch skill calls for verified local commits unless you ask to leave changes uncommitted. Publishing requires separate approval.
 - **Documentation:** `documentation-research` guides when to use Context7 and Microsoft Learn. Their tools stay available without [server-provided instructions](docs/configuration.md#mcp-server-instructions).
 

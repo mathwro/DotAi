@@ -4,6 +4,41 @@ Use `./dotai.py` on Linux, WSL, and macOS, or `python dotai.py` in PowerShell. T
 
 Preview with `./dotai.py plan`, then run `./dotai.py apply`. Limit either command to a section such as `--only skills` or `--only mcp` to skip package operations. Invalid additions leave the existing manifest unchanged, so correct the input and retry. On a fresh clone, initialize the default manifest with `./dotai.py validate` before previews if you want to separate first-use initialization from a dry run.
 
+## Language servers
+
+No servers are installed by default. From a project directory, invoke DotAi by its path (use `python path\to\dotai.py` in PowerShell):
+
+```sh
+/path/to/dotai.py lsp list
+/path/to/dotai.py lsp suggest
+/path/to/dotai.py lsp install python typescript --dry-run
+/path/to/dotai.py lsp install python typescript
+/path/to/dotai.py lsp check
+/path/to/dotai.py status --only lsp
+```
+
+`list` shows catalog choices and executables found on PATH; detection alone doesn't select anything. `install` saves the requested languages, then installs missing tools. If installation fails, fix the prerequisite and run `apply --only lsp`. Normal `update` maintains selections; use `plan update --only lsp` to preview. Avoid duplicating an existing managed package. Selecting a detected tool opts it into maintenance through the catalog's package manager.
+
+- Python uses ty. To explicitly switch, use `lsp install python --server pyright`. Both can remain installed; OMP may choose Pyright first. Review competing servers in your active profile.
+- For JavaScript and TypeScript, run selection from the project with dependencies installed. TypeScript through 6 uses `typescript-language-server` alongside the project's compiler; TypeScript 7 provides native LSP. DotAi does not rewrite project dependencies. Use `--server` to change a saved choice.
+- C# uses `csharp-ls` with .NET SDK 11 or newer. `omnisharp` is an alternative; verify the loaded solution before relying on its results.
+- HTML, CSS and JSON share an npm package. C# and document validation can require [OMP user settings](configuration.md#optional-language-servers). Keep your npm global prefix writable and on PATH.
+- Rust Analyzer follows its rustup toolchain. Upgrade the toolchain separately when ready.
+
+`lsp remove python --dry-run` previews removal. Omit `--dry-run` to stop maintenance; binaries, project dependencies and OMP settings remain yours.
+
+### Check a trusted project
+
+`lsp check` is observational. An installed server still needs appropriate project metadata, such as `pyproject.toml` or `tsconfig.json`. OMP can prefer local dependencies, apply profile and project overrides, or discover nested packages only on file access.
+
+Only in trusted projects, run a direct server test against known source locations. For example, with `core.py` defining `twice` on line 1 and `cli.py` importing it then calling it on line 2:
+
+```sh
+/path/to/dotai.py lsp test cli.py --line 2 --symbol twice --definition core.py:1 --reference cli.py:2
+```
+
+Servers can execute project code. This checks the server, not OMP's final routing. For an OMP preflight, also request `definition` at the call and `references` at the declaration inside OMP. Check the returned files and lines, not just server status. After changing binaries or markers, use the OMP LSP tool's `reload` action with `file: "*"`. Restart OMP if its inherited PATH changed.
+
 ## Add a skill source
 
 Adding a declaration does not need Node.js. See [Skills CLI prerequisites](configuration.md#skills-cli-prerequisites) before installing, refreshing or uninstalling a skill.

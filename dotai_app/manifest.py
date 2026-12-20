@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import tempfile
+from . import lsp_catalog
 from . import runtime
 from . import terminal
 
@@ -21,7 +22,7 @@ DEFAULT_MANIFEST = runtime.ROOT / "stack.json"
 EXAMPLE_MANIFEST = runtime.ROOT / "stack.example.json"
 
 
-MANAGED_SECTIONS = ("packages", "extensions", "skills", "plugins", "mcp")
+MANAGED_SECTIONS = ("packages", "extensions", "skills", "plugins", "mcp", "lsp")
 
 
 SUPPORTED_ROUTING_PROVIDERS = frozenset({"github-copilot", "openai-codex", "anthropic"})
@@ -292,6 +293,20 @@ def validate_manifest(data: Any, *, allow_legacy_routing: bool = False) -> dict[
             not isinstance(minimum_version, str) or not VERSION_MINIMUM_PATTERN.fullmatch(minimum_version)
         ):
             raise runtime.DotAiError("Manifest package 'minimumVersion' must be a major.minor or major.minor.patch version")
+    selections = data.get("lsp", {})
+    lsp_catalog.validate(selections)
+    if selections and data["packages"]:
+        catalog = lsp_catalog.catalog()
+        selected_packages = {
+            catalog["packages"][catalog["servers"][server]["package"]]["name"].casefold()
+            for server in selections.values()
+        }
+        for package in data["packages"]:
+            if package["name"].casefold() in selected_packages:
+                raise runtime.DotAiError(
+                    f"Package {package['name']!r} is managed by both 'packages' and 'lsp'; "
+                    "remove one declaration"
+                )
     for index, skill in enumerate(data["skills"]):
         path_name = f"skills[{index}]"
         if not isinstance(skill, dict):

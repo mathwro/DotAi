@@ -260,7 +260,7 @@ def remove_integration(
 COMMAND_SECTIONS: dict[str, tuple[str, ...]] = {
     "apply": manifests.MANAGED_SECTIONS,
     "update": manifests.MANAGED_SECTIONS,
-    "status": ("packages", "skills", "plugins", "extensions", "routing", "mcp"),
+    "status": ("packages", "skills", "plugins", "extensions", "routing", "mcp", "lsp"),
 }
 
 
@@ -315,6 +315,8 @@ def scope_manifest(
             scoped["plugins"] = []
         if "mcp" not in active_sections:
             scoped["mcp"] = {**manifest["mcp"], "servers": {}}
+        if "lsp" not in active_sections:
+            scoped["lsp"] = {}
         if "routing" not in active_sections:
             scoped["ompRouting"] = None
         return scoped, active_sections
@@ -324,6 +326,7 @@ def scope_manifest(
     mp_names: set[str] = set()
     plugin_indices: set[int] = set()
     mcp_names: set[str] = set()
+    lsp_languages: set[str] = set()
     ext_indices: set[int] = set()
 
     packages = manifest.get("packages", [])
@@ -331,6 +334,7 @@ def scope_manifest(
     marketplaces = manifest.get("marketplaces", [])
     plugins = manifest.get("plugins", [])
     servers = manifest.get("mcp", {}).get("servers", {})
+    selections = manifest.get("lsp", {})
     extensions = manifest.get("ompExtensions", [])
 
     narrowed_sections: set[str] = set()
@@ -368,6 +372,11 @@ def scope_manifest(
         if "mcp" in active_sections and ident in servers:
             mcp_names.add(ident)
             matches.append("mcp")
+        if "lsp" in active_sections:
+            languages = [lang for lang, server in selections.items() if ident in (lang, server)]
+            if languages:
+                lsp_languages.update(languages)
+                matches.append("lsp")
         if "extensions" in active_sections:
             ident_norm = omp_config.extension_identity(ident)
             ext_hit = [
@@ -395,5 +404,6 @@ def scope_manifest(
         "servers": {name: srv for name, srv in servers.items() if name in mcp_names},
     }
     scoped["ompExtensions"] = [ext for idx, ext in enumerate(extensions) if idx in ext_indices]
+    scoped["lsp"] = {lang: server for lang, server in selections.items() if lang in lsp_languages}
     scoped["ompRouting"] = None
     return scoped, narrowed_sections

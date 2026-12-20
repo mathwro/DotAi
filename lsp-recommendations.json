@@ -1,0 +1,186 @@
+{
+  "languages": {
+    "python": {"servers": ["ty", "pyright"], "extensions": [".py", ".pyi"]},
+    "typescript": {"servers": ["typescript-native", "typescript-language-server"], "extensions": [".ts", ".tsx", ".mts", ".cts"]},
+    "javascript": {"servers": ["typescript-native", "typescript-language-server"], "extensions": [".js", ".jsx", ".mjs", ".cjs"]},
+    "html": {"servers": ["vscode-html-language-server"], "extensions": [".html", ".htm"]},
+    "css": {"servers": ["vscode-css-language-server"], "extensions": [".css", ".scss", ".less"]},
+    "json": {"servers": ["vscode-json-language-server"], "extensions": [".json", ".jsonc"]},
+    "yaml": {"servers": ["yamlls"], "extensions": [".yaml", ".yml"]},
+    "bash": {"servers": ["bashls"], "extensions": [".sh", ".bash"]},
+    "markdown": {"servers": ["marksman"], "extensions": [".md", ".markdown"]},
+    "go": {"servers": ["gopls"], "extensions": [".go"]},
+    "rust": {"servers": ["rust-analyzer"], "extensions": [".rs"]},
+    "c": {"servers": ["clangd"], "extensions": [".c", ".h"]},
+    "cpp": {"servers": ["clangd"], "extensions": [".cpp", ".cc", ".cxx", ".hpp", ".hxx", ".hh", ".inl", ".ipp", ".tpp", ".cppm", ".ixx"]},
+    "csharp": {"servers": ["csharp-ls", "omnisharp"], "extensions": [".cs"]},
+    "java": {"servers": ["jdtls"], "extensions": [".java"]},
+    "terraform": {"servers": ["terraformls"], "extensions": [".tf", ".tfvars"]},
+    "dockerfile": {"servers": ["dockerls"], "extensions": [".dockerfile", "Dockerfile"]}
+  },
+  "servers": {
+    "ty": {
+      "command": "ty", "args": ["server"], "package": "ty",
+      "rootMarkers": ["pyproject.toml", "ty.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile"]
+    },
+    "pyright": {
+      "command": "pyright-langserver", "args": ["--stdio"], "package": "pyright",
+      "rootMarkers": ["pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg", "requirements.txt", "Pipfile"]
+    },
+    "typescript-native": {
+      "command": "tsc", "args": ["--lsp", "--stdio"], "package": "typescript",
+      "rootMarkers": ["package.json", "tsconfig.json", "jsconfig.json"]
+    },
+    "typescript-language-server": {
+      "command": "typescript-language-server", "args": ["--stdio"], "package": "typescript-language-server",
+      "rootMarkers": ["package.json", "tsconfig.json", "jsconfig.json"]
+    },
+    "vscode-html-language-server": {
+      "command": "vscode-html-language-server", "args": ["--stdio"], "package": "vscode-langservers-extracted",
+      "rootMarkers": ["package.json", ".git"]
+    },
+    "vscode-css-language-server": {
+      "command": "vscode-css-language-server", "args": ["--stdio"], "package": "vscode-langservers-extracted",
+      "rootMarkers": ["package.json", ".git"],
+      "config": {"settings": {"css": {"validate": true}, "scss": {"validate": true}, "less": {"validate": true}}}
+    },
+    "vscode-json-language-server": {
+      "command": "vscode-json-language-server", "args": ["--stdio"], "package": "vscode-langservers-extracted",
+      "rootMarkers": ["package.json", ".git"],
+      "config": {"settings": {"json": {"validate": {"enable": true}}}}
+    },
+    "yamlls": {
+      "command": "yaml-language-server", "args": ["--stdio"], "package": "yaml-language-server",
+      "rootMarkers": [".git"]
+    },
+    "bashls": {
+      "command": "bash-language-server", "args": ["start"], "package": "bash-language-server",
+      "rootMarkers": [".git"]
+    },
+    "marksman": {
+      "command": "marksman", "args": ["server"], "package": "marksman",
+      "rootMarkers": [".marksman.toml", ".git"]
+    },
+    "gopls": {
+      "command": "gopls", "args": ["serve"], "package": "gopls",
+      "rootMarkers": ["go.mod", "go.work", "go.sum"]
+    },
+    "rust-analyzer": {
+      "command": "rust-analyzer", "args": [], "package": "rust-analyzer",
+      "rootMarkers": ["Cargo.toml", "rust-analyzer.toml"]
+    },
+    "clangd": {
+      "command": "clangd", "args": ["--background-index", "--clang-tidy", "--header-insertion=iwyu"], "package": "clangd",
+      "rootMarkers": ["compile_commands.json", "CMakeLists.txt", ".clangd", ".clang-format", "Makefile"]
+    },
+    "csharp-ls": {
+      "command": "csharp-ls", "args": ["server", "--stdio"], "package": "csharp-ls",
+      "rootMarkers": ["*.csproj", "*.sln", "*.slnx"],
+      "config": {
+        "command": "csharp-ls", "args": ["server", "--stdio"], "fileTypes": [".cs"],
+        "rootMarkers": ["*.csproj", "*.sln", "*.slnx"]
+      }
+    },
+    "omnisharp": {
+      "command": "omnisharp", "args": ["-z", "--hostPID", "$PID", "--encoding", "utf-8", "--languageserver"], "package": "omnisharp",
+      "rootMarkers": ["*.sln", "*.slnx", "*.csproj", "omnisharp.json", ".git"],
+      "config": {"rootMarkers": ["*.sln", "*.slnx", "*.csproj", "omnisharp.json", ".git"]}
+    },
+    "jdtls": {
+      "command": "jdtls", "args": [], "package": "jdtls",
+      "rootMarkers": ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", ".project"]
+    },
+    "terraformls": {
+      "command": "terraform-ls", "args": ["serve"], "package": "terraform-ls",
+      "rootMarkers": [".terraform", "terraform.tfstate", "*.tf"]
+    },
+    "dockerls": {
+      "command": "docker-langserver", "args": ["--stdio"], "package": "dockerfile-language-server-nodejs",
+      "rootMarkers": ["Dockerfile", "docker-compose.yml", "docker-compose.yaml", ".dockerignore"]
+    }
+  },
+  "packages": {
+    "ty": {
+      "requires": ["uv"],
+      "install": [["uv", "tool", "install", "--no-build", "--no-python-downloads", "--python", "{python}", "ty"]],
+      "update": [["uv", "tool", "upgrade", "--no-build", "--no-python-downloads", "ty"]]
+    },
+    "pyright": {"npm": "pyright", "minimumNode": "14.0"},
+    "typescript": {"npm": "typescript", "minimumNode": "16.20", "check": ["tsc", "--version"], "minimumVersion": "7.0"},
+    "typescript-language-server": {"npm": "typescript-language-server", "minimumNode": "22.22.2"},
+    "vscode-langservers-extracted": {"npm": "vscode-langservers-extracted"},
+    "yaml-language-server": {"npm": "yaml-language-server", "minimumNode": "22.13"},
+    "bash-language-server": {"npm": "bash-language-server", "minimumNode": "20.0"},
+    "dockerfile-language-server-nodejs": {"npm": "dockerfile-language-server-nodejs"},
+    "marksman": {
+      "install": {
+        "windows": [["scoop", "install", "marksman"]], "macos": [["brew", "install", "marksman"]],
+        "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm marksman; else sudo pacman -S --needed --noconfirm marksman; fi"],
+        "linux": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "marksman", "{home}"]]
+      },
+      "update": {
+        "windows": [["scoop", "update", "marksman"]], "macos": [["brew", "upgrade", "marksman"]],
+        "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm marksman; else sudo pacman -S --needed --noconfirm marksman; fi"],
+        "linux": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "marksman", "{home}"]]
+      },
+      "release": {"github": "artempyanykh/marksman", "asset": "marksman-linux-{arch}"}
+    },
+    "gopls": {"requires": ["go"], "install": [["go", "install", "golang.org/x/tools/gopls@latest"]]},
+    "rust-analyzer": {
+      "requires": ["cargo"],
+      "check": ["{python}", "-I", "-S", "-c", "import os, subprocess; os.environ['RUSTUP_AUTO_INSTALL']='0'; raise SystemExit(subprocess.call(['rust-analyzer','--version'],cwd=os.path.abspath(os.sep)))"],
+      "install": [["rustup", "component", "add", "rust-analyzer"]]
+    },
+    "clangd": {
+      "install": {
+        "windows": [["scoop", "install", "llvm"]], "macos": [["brew", "install", "llvm"]],
+        "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm clang; else sudo pacman -S --needed --noconfirm clang; fi"],
+        "ubuntu": ["if [ \"$(id -u)\" -eq 0 ]; then apt-get update && apt-get install -y clangd; else sudo apt-get update && sudo apt-get install -y clangd; fi"]
+      },
+      "update": {
+        "windows": [["scoop", "update", "llvm"]], "macos": [["brew", "install", "llvm"]],
+        "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm clang; else sudo pacman -S --needed --noconfirm clang; fi"],
+        "ubuntu": ["if [ \"$(id -u)\" -eq 0 ]; then apt-get install -y clangd; else sudo apt-get install -y clangd; fi"]
+      }
+    },
+    "csharp-ls": {
+      "requires": ["dotnet"], "minimumDotnet": "11.0",
+      "install": [["dotnet", "tool", "install", "--global", "csharp-ls"]],
+      "update": [["dotnet", "tool", "update", "--global", "csharp-ls"]]
+    },
+    "omnisharp": {
+      "requires": ["dotnet"], "minimumDotnet": "10.0",
+      "install": {
+        "windows": [["scoop", "install", "omnisharp"]],
+        "default": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "omnisharp", "{home}"]]
+      },
+      "update": {
+        "windows": [["scoop", "update", "omnisharp"]],
+        "default": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "omnisharp", "{home}"]]
+      },
+      "release": {"github": "OmniSharp/omnisharp-roslyn", "asset": "omnisharp-{os}-{arch}.tar.gz", "entry": "OmniSharp"}
+    },
+    "jdtls": {
+      "requires": ["java"], "minimumJava": 25,
+      "install": {
+        "windows": [["scoop", "install", "jdtls"]], "macos": [["brew", "install", "jdtls"]],
+        "linux": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "jdtls", "{home}"]]
+      },
+      "update": {
+        "windows": [["scoop", "update", "jdtls"]], "macos": [["brew", "upgrade", "jdtls"]],
+        "linux": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "jdtls", "{home}"]]
+      },
+      "release": {"eclipse": "https://download.eclipse.org/jdtls/milestones/", "entry": "bin/jdtls"}
+    },
+    "terraform-ls": {
+      "install": {
+        "windows": [["scoop", "install", "terraform-ls"]], "macos": [["brew", "install", "terraform-ls"]],
+        "linux": [["go", "install", "github.com/hashicorp/terraform-ls@latest"]]
+      },
+      "update": {
+        "windows": [["scoop", "update", "terraform-ls"]], "macos": [["brew", "upgrade", "terraform-ls"]],
+        "linux": [["go", "install", "github.com/hashicorp/terraform-ls@latest"]]
+      }
+    }
+  }
+}

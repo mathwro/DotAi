@@ -90,11 +90,13 @@ class Runner:
         self.platform = platform_name
         self.planning = planning
         self.planned_steps = 0
+        self.planned_tools: set[str] = set()
         self.dry_run = dry_run or planning
         self.verbose = verbose
         self.failures: list[str] = []
         self.update_results: list[str] = []
         self.manifest_path: Path | None = None
+        self.cwd: Path | None = None
         self.env = os.environ.copy()
         self.secrets: set[str] = set()
         self._omp_config_cache: dict[str, dict[str, Any]] | None = None
@@ -120,6 +122,20 @@ class Runner:
         values = {"home": str(home_dir()), "repo": str(ROOT), "python": sys.executable}
         return PLACEHOLDER.sub(lambda match: values[match.group(1)], value)
 
+    def tool_path(self, name: str) -> str | None:
+        # Windows shutil.which can prepend the calling project's cwd even with
+        # an explicit PATH on Python 3.10/3.11. Only consider named directories.
+        if os.name != "nt":
+            return shutil.which(name, path=self.env["PATH"])
+        suffixes = ("",) if Path(name).suffix else (".exe", ".cmd", ".bat")
+        for directory in self.env["PATH"].split(os.pathsep):
+            if os.path.isabs(directory):
+                for suffix in suffixes:
+                    path = os.path.join(directory, name + suffix)
+                    if os.path.isfile(path):
+                        return path
+        return None
+
     def argv(self, command: str | list[str]) -> list[str]:
         if isinstance(command, str):
             text = self._format(command)
@@ -129,7 +145,13 @@ class Runner:
         argv = [self._format(str(part)) for part in command]
         if self.platform == "windows" and argv:
             # CreateProcess neither applies PATHEXT (scoop.cmd, npx.cmd) nor searches the child's PATH.
-            argv[0] = shutil.which(argv[0], path=self.env["PATH"]) or argv[0]
+            if self.cwd is not None and not os.path.isabs(argv[0]):
+                resolved = self.tool_path(argv[0])
+                if not resolved:
+                    raise FileNotFoundError(argv[0])
+                argv[0] = resolved
+            else:
+                argv[0] = shutil.which(argv[0], path=self.env["PATH"]) or argv[0]
         return argv
 
     def say(self, text: str) -> None:
@@ -203,6 +225,7 @@ class Runner:
                 encoding="utf-8",
                 errors="replace",
                 stdin=None if interactive else subprocess.DEVNULL,
+                cwd=self.cwd,
                 stdout=None if interactive else subprocess.PIPE,
                 stderr=None if interactive else subprocess.PIPE,
                 check=False,
@@ -246,7 +269,8 @@ class Runner:
     def succeeds(self, command: str | list[str]) -> bool:
         try:
             return subprocess.run(
-                self.argv(command), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+                self.argv(command), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                cwd=self.cwd,
             ).returncode == 0
         except OSError:
             return False
@@ -258,6 +282,7 @@ class Runner:
             result = subprocess.run(
                 self.argv(command),
                 env=self.env,
+                cwd=self.cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
