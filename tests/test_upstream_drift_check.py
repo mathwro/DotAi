@@ -94,10 +94,17 @@ output:
     findings:
       elements:
         properties:
+          rule_id:
+            type: string
           title:
             type: string
           summary:
             type: string
+          category:
+            type: string
+          cwe:
+            elements:
+              type: string
           confidence:
             enum: [high, medium, low]
           severity:
@@ -112,6 +119,8 @@ output:
           evidence:
             elements:
               properties:
+                label:
+                  type: string
                 explanation:
                   type: string
 ---
@@ -125,10 +134,53 @@ Review assigned repository scope only. Do not edit, execute payloads, or make ne
             return {agents: [...loadedAgents, ...bundledAgents]};
         """,
         OMP_SRC + "task/spawn-policy.ts": b"""
-            function spawnDenial(session, agent) {
+            function spawnDenial(session, agent, blockedAgent) {
                 if (!canSpawnAtDepth(maxDepth, depth)) return 'too deep';
+                if (blockedAgent && blockedAgent === agent) { return `recursive ${agent}`; }
                 const policy = resolveSpawnPolicy(session.getSessionSpawns());
                 if (!policy.enabled || (policy.allowedAgents !== null && !policy.allowedAgents.includes(agent))) return 'denied';
+            }
+        """,
+        OMP_SRC + "task/executor.ts": b"""
+            const childDepth = parentDepth + 1;
+            const atMaxDepth = maxRecursionDepth >= 0 && childDepth >= maxRecursionDepth;
+            if (agent.tools) {
+                toolNames = structured ? agent.tools : agent.tools.filter(name => name !== 'yield');
+                if (agent.spawns !== undefined && !toolNames.includes('task') && !atMaxDepth) {
+                    toolNames = [...toolNames, 'task'];
+                }
+            }
+            if (atMaxDepth && toolNames?.includes('task')) {
+                toolNames = toolNames.filter(name => name !== 'task');
+            }
+            if (toolNames?.includes('exec')) {
+                const backends = resolveEvalBackends(settings);
+                const expanded = toolNames.filter(name => name !== 'exec');
+                if (backends.python || backends.js) expanded.push('eval');
+                expanded.push('bash');
+                toolNames = Array.from(new Set(expanded));
+            }
+            if (toolNames && !options.restrictToolNames && !toolNames.includes('wait') &&
+                (toolNames.includes('task') || toolNames.includes('bash'))) {
+                toolNames = [...toolNames, 'wait'];
+            }
+            const spawnsEnv = atMaxDepth ? '' : agent.spawns === undefined ? ''
+                : agent.spawns === '*' ? '*' : agent.spawns.join(',');
+            const mcpOverrides = cfgTaskAgentMcp.get(settings);
+            const declaredMcp = Object.hasOwn(mcpOverrides, agent.name)
+                ? parseAgentMcp(mcpOverrides[agent.name]) : agent.mcp;
+            const mcpServers = intersectMCPServers(options.mcpServers, declaredMcp);
+            const enableMCP = !restrictToolNames && (options.enableMCP ?? true) && mcpServers?.length !== 0;
+            const child = {toolNames, outputSchema, spawns: spawnsEnv, taskDepth: childDepth,
+                enableMCP, mcpManager, mcpServers};
+            scopeMCPManager(mcpManager, mcpServers);
+        """,
+        OMP_SRC + "mcp/server-scope.ts": b"""
+            function intersectMCPServers(inherited, declared) {
+                if (inherited === undefined) return declared;
+                if (declared === undefined) return inherited;
+                const allowed = new Set(inherited);
+                return declared.filter(name => allowed.has(name));
             }
         """,
         OMP_SRC + "task/structured-subagent.ts": b"""
@@ -143,15 +195,29 @@ Review assigned repository scope only. Do not edit, execute payloads, or make ne
             const disabledAgents = cfgTaskDisabledAgents.get(request.session.settings);
             if (disabledAgents.includes(agentName)) throw new Error();
             const agentModelOverrides = cfgTaskAgentModelOverrides.get(request.session.settings);
-            const modelResolution = {settingsOverride: agentModelOverrides[agentName],
-                agentModel: effectiveAgent.model, activeModelPattern: parentActiveModelPattern};
+            const parentActiveModelPattern = perCallModelGrants ? undefined : request.session.getActiveModelString?.();
+            const modelResolution = {requestModel: request.model, settingsOverride: agentModelOverrides[agentName],
+                agentModel: effectiveAgent.model, settings: request.session.settings,
+                activeModelPattern: parentActiveModelPattern, fallbackModelPattern: request.session.getModelString?.()};
             resolveAgentModelSelection(modelResolution);
         """,
         OMP_SRC + "config/model-resolver.ts": b"""
             function resolveEffectiveAgentModelSelection(options) {
+                const {requestModel, settingsOverride, agentModel, settings, activeModelPattern, fallbackModelPattern} = options;
+                const requestPatterns = resolveConfiguredModelPatterns(requestModel, settings);
+                if (requestPatterns.length > 0) return {source: requestModel, patterns: requestPatterns};
+                const overridePatterns = resolveConfiguredModelPatterns(settingsOverride, settings);
                 if (overridePatterns.length > 0) return {source: settingsOverride, patterns: overridePatterns};
-                if (!agentInheritsSessionModel) return {source: agentModel, patterns: configuredAgentPatterns};
+                const configuredAgentPatterns = resolveConfiguredModelPatterns(agentModel, settings);
+                if (configuredAgentPatterns.length > 0) {
+                    if (!agentInheritsSessionModel) return {source: agentModel, patterns: configuredAgentPatterns};
+                }
                 const fallback = activeModelPattern?.trim() || fallbackModelPattern?.trim() || '';
+                return {patterns: resolveConfiguredModelPatterns(fallback, settings)};
+            }
+            function resolveAgentModelSelection(options) {
+                const {source, patterns} = resolveEffectiveAgentModelSelection(options);
+                return {patterns, role: resolveExplicitModelRole(source, options.settings)};
             }
         """,
     }
@@ -821,10 +887,23 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         ordinary = "prompts/agents/reviewer.md"
         security = "prompts/agents/security-reviewer.md"
         dispatch = "task/structured-subagent.ts"
+        spawn = "task/spawn-policy.ts"
+        executor = "task/executor.ts"
+        resolver = "config/model-resolver.ts"
         for path, before, after, signal in (
             ("task/agents.ts", b"template: security", b"template: ordinary", "security-reviewer registration"),
             ("task/agents.ts", b"template: ordinary", b"template: ordinaryOther", "reviewer registration"),
             (ordinary, b"name: reviewer", b"name: critic", "reviewer name"),
+            (ordinary, b"description: Code review specialist", b"", "reviewer description"),
+            (security, b"Read-only security specialist", b"''", "security-reviewer description"),
+            (security, b"Read-only security specialist", b"  # empty", "security-reviewer description"),
+            (security, b"Read-only security specialist", b"[bad]", "security-reviewer description"),
+            (security, b"Read-only security specialist", b"false", "security-reviewer description"),
+            (security, b"Read-only security specialist", b'"unclosed', "security-reviewer description"),
+            (security, b"output:", b"'mcp': none\noutput:", "security-reviewer MCP"),
+            (security, b"output:", b'"model": fast\noutput:', "security-reviewer model"),
+            (security, b"output:", b"'name': other\noutput:", "duplicate"),
+            (security, b"output:", b"unexpected syntax\noutput:", "frontmatter"),
             (ordinary, b"Introduced in patch", b"All existing issues", "reviewer scope"),
             (ordinary, b"Bash read-only", b"Bash unrestricted", "reviewer scope"),
             (ordinary, b"@slow", b"@fast", "reviewer model"),
@@ -837,17 +916,44 @@ class UpstreamDriftCheckTests(unittest.TestCase):
             (security, b"Do not edit", b"May edit", "security-reviewer scope"),
             (security, b"coverage_summary:", b"verdict:", "security-reviewer output"),
             (security, b"evidence:", b"notes:", "security-reviewer output"),
+            (security, b"rule_id:", b"id:", "security-reviewer output"),
+            (security, b"category:", b"kind:", "security-reviewer output"),
+            (security, b"label:", b"caption:", "security-reviewer output"),
+            (security, b"cwe:\n            elements:", b"cwe:\n            values:", "security-reviewer output"),
             (security, b"reason:", b"status:", "security-reviewer output"),
             (security, b"start_line:\n                  type: number", b"start_line:\n                  type: string", "security-reviewer output"),
             ("task/discovery.ts", b"return false", b"return true", "shadowing"),
-            ("task/spawn-policy.ts", b"!policy.allowedAgents.includes", b"policy.allowedAgents.includes", "spawn"),
+            (spawn, b"!policy.allowedAgents.includes", b"policy.allowedAgents.includes", "spawn"),
+            (spawn, b"return 'too deep'", b"return undefined", "spawn"),
+            (spawn, b"return 'denied'", b"return ''", "spawn"),
+            (spawn, b"return `recursive ${agent}`", b"return undefined", "spawn"),
+            (executor, b"childDepth >= maxRecursionDepth", b"childDepth > maxRecursionDepth", "child tools"),
+            (executor, b"agent.spawns !== undefined", b"true", "child tools"),
+            (executor, b"!== 'task'", b"!== 'wait'", "child tools"),
+            (executor, b"?.includes('exec')", b"?.includes('read')", "child tools"),
+            (executor, b"toolNames, 'wait'", b"toolNames, 'wait', 'bash'", "child tools"),
+            (executor, b"const spawnsEnv", b"toolNames.push('write'); const spawnsEnv", "child tools"),
+            (executor, b"const spawnsEnv", b"toolNames = [...toolNames, 'bash']; const spawnsEnv", "child tools"),
+            (executor, b"spawns === undefined ? ''", b"spawns === undefined ? '*'", "child tools"),
+            (executor, b"spawns: spawnsEnv", b"spawns: '*'", "child tools"),
+            (executor, b": agent.mcp", b": undefined", "MCP scope"),
+            (executor, b"options.mcpServers, declaredMcp", b"undefined, declaredMcp", "MCP scope"),
+            ("mcp/server-scope.ts", b"return inherited", b"return undefined", "MCP scope"),
+            ("mcp/server-scope.ts", b"allowed.has(name)", b"true", "MCP scope"),
             (dispatch, b"if (denial)", b"if (false)", "spawn"),
             (dispatch, b"if (!agent)", b"if (false)", "missing"),
             (dispatch, b"if (!agent) throw new Error()", b"if (!agent) return fallback", "missing"),
             (dispatch, b"if (disabledAgents.includes", b"if (!disabledAgents.includes", "disabled"),
             (dispatch, b"schema: agent.output", b"schema: undefined", "schema precedence"),
             (dispatch, b"agentModelOverrides[agentName]", b"undefined", "model precedence"),
-            ("config/model-resolver.ts", b"source: settingsOverride", b"source: agentModel", "model precedence"),
+            (dispatch, b"getActiveModelString?.()", b"getModelString?.()", "model precedence"),
+            (resolver, b"source: settingsOverride", b"source: agentModel", "model precedence"),
+            (resolver, b"resolveConfiguredModelPatterns(settingsOverride,", b"resolveConfiguredModelPatterns(agentModel,", "model precedence"),
+            (resolver, b"patterns: overridePatterns", b"patterns: requestPatterns", "model precedence"),
+            (resolver, b"patterns: configuredAgentPatterns", b"patterns: overridePatterns", "model precedence"),
+            (resolver, b"overridePatterns.length > 0", b"overridePatterns.length < 0", "model precedence"),
+            (resolver, b"activeModelPattern?.trim() ||", b"", "model precedence"),
+            (resolver, b"resolveConfiguredModelPatterns(fallback,", b"resolveConfiguredModelPatterns(requestModel,", "model precedence"),
         ):
             sources = reviewer_sources()
             url = OMP_SRC + path
@@ -863,6 +969,39 @@ class UpstreamDriftCheckTests(unittest.TestCase):
                 code, out, _ = self.run_cli("--check-reviewers", "--fail-on-outdated")
                 self.assertEqual(code, 1)
                 self.assertIn(signal, out)
+
+    def test_agent_defaults_must_not_outrank_operator_override(self) -> None:
+        sources = reviewer_sources()
+        url = OMP_SRC + "config/model-resolver.ts"
+        source = sources[url]
+        override = source.index(b"const overridePatterns")
+        agent = source.index(b"const configuredAgentPatterns")
+        fallback = source.index(b"const fallback")
+        sources[url] = source[:override] + source[agent:fallback] + source[override:agent] + source[fallback:]
+        with mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url]):
+            code, out, _ = self.run_cli("--check-reviewers", "--fail-on-outdated")
+        self.assertEqual(code, 1)
+        self.assertIn("model precedence", out)
+
+    def test_reviewers_accept_quoted_keys_metadata_comments_and_reformatted_guards(self) -> None:
+        sources = reviewer_sources()
+        url = OMP_SRC + "prompts/agents/security-reviewer.md"
+        sources[url] = (
+            sources[url].replace(b"name:", b"'name' :").replace(b"description:", b'"description":')
+            .replace(b"coverage_summary:", b"coverage_summary:  # required\n      metadata:\n        description: Coverage")
+            .replace(b"label:", b'"label":')
+        )
+        url = OMP_SRC + "task/spawn-policy.ts"
+        sources[url] = sources[url].replace(b"return 'denied';", b'{ /* policy */ return "not permitted"; }')
+        url = OMP_SRC + "task/structured-subagent.ts"
+        sources[url] = sources[url].replace(
+            b"agentModel: effectiveAgent.model, settings: request.session.settings,",
+            b"settings: request.session.settings, agentModel: effectiveAgent.model,",
+        )
+        with mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url]):
+            code, out, _ = self.run_cli("--check-reviewers", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["reviewers"]["status"], "OK", out)
 
     def test_unavailable_reviewer_sources_fail_without_claiming_contract_drift(self) -> None:
         for response in (b"", b"\xff", b"<html>not found</html>", check_upstream.runtime.DotAiError("offline")):

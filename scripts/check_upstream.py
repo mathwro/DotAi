@@ -724,18 +724,34 @@ def _reviewer_changes(name: str, prompt: str) -> list[str]:
     fields = {}
     parents: list[tuple[int, str]] = []
     for line in parts[1].splitlines():
-        field = re.fullmatch(r"( *)([\w-]+):\s*(.*)", line)
-        if not field:
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        indent, key, value = field.groups()
+        field = re.fullmatch(r"""( *)(['"]?)([\w-]+)\2 *:(?:[ \t]+(.*))?""", line)
+        if not field:
+            return [f"{name} frontmatter"]
+        indent, _, key, raw = field.groups()
         while parents and parents[-1][0] >= len(indent):
             parents.pop()
+        if indent and not parents:
+            return [f"{name} frontmatter"]
         path = parents[-1][1] + "." + key if parents else key
         if path in fields:
             return [f"{name} duplicate field"]
-        fields[path] = value.strip("'\"")
-        if not value:
-            parents.append((len(indent), path))
+        value = (raw or "").strip()
+        if value.startswith(("'", '"')):
+            quoted = re.fullmatch(r"""('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?""", value)
+            if not quoted:
+                return [f"{name} {path} frontmatter"]
+            fields[path] = quoted[1][1:-1]
+        else:
+            value = re.split(r"(?:^|\s+)#", value, maxsplit=1)[0].rstrip()
+            if path == "description" and (
+                not value[:1].isalpha() or value.lower() in {"null", "true", "false"} or ": " in value
+            ):
+                return [f"{name} description"]
+            fields[path] = value
+            if not value:
+                parents.append((len(indent), path))
 
     ordinary = name == "reviewer"
     tools = {"read", "find", "grep", "glob", "lsp", "ast_grep"}
@@ -763,6 +779,10 @@ def _reviewer_changes(name: str, prompt: str) -> list[str]:
             "output.optionalProperties.deferred.elements.properties.reason.type": "string",
             finding + "title.type": "string",
             finding + "summary.type": "string",
+            finding + "rule_id.type": "string",
+            finding + "category.type": "string",
+            finding + "cwe.elements.type": "string",
+            finding + "evidence.elements.properties.label.type": "string",
             finding + "confidence.enum": "[high,medium,low]",
             finding + "severity.enum": "[critical,high,medium,low,informational]",
             finding + "locations.elements.properties.path.type": "string",
@@ -773,6 +793,7 @@ def _reviewer_changes(name: str, prompt: str) -> list[str]:
     declared = fields.get("tools", "").removeprefix("[").removesuffix("]")
     checks = {
         "name": fields.get("name") == name,
+        "description": bool(fields.get("description", "").strip()),
         "scope": all(phrase in body for phrase in scope),
         "tools": {tool.strip(" '\"") for tool in declared.split(",")} == tools,
         "MCP policy": "mcp" not in fields,
@@ -808,6 +829,8 @@ def check_reviewers(timeout: int) -> dict[str, str]:
             changes.extend(_reviewer_changes(name, source(path)))
         discovery = source("task/discovery.ts")
         spawn = source("task/spawn-policy.ts")
+        executor = source("task/executor.ts")
+        mcp_scope = source("mcp/server-scope.ts")
         dispatch = source("task/structured-subagent.ts")
         resolver = source("config/model-resolver.ts")
     except (runtime.DotAiError, UnicodeError) as exc:
@@ -828,12 +851,60 @@ def check_reviewers(timeout: int) -> dict[str, str]:
         discovery, "loadBundledAgents().filter(", "if (seen.has(agent.name)) return false", "...loadedAgents, ...bundledAgents",
     ):
         changes.append("agent shadowing")
+    # An empty string or undefined permits dispatch. Require a nonempty denial in each guard.
+    denial = spawn.partition("functionspawnDenial(")[2].partition("exportfunction")[0]
+    guards = (
+        "!canSpawnAtDepth(maxDepth, depth)",
+        "blockedAgent && blockedAgent === agent",
+        "!policy.enabled || (policy.allowedAgents !== null && !policy.allowedAgents.includes(agent))",
+    )
     if not (
-        ordered(spawn, "function spawnDenial(", "!canSpawnAtDepth(", "resolveSpawnPolicy(session.getSessionSpawns())",
-                "!policy.enabled", "!policy.allowedAgents.includes(agent)")
-        and ordered(dispatch, "denial = spawnDenial(request.session, agentName,", "if (denial) throw")
+        "constpolicy=resolveSpawnPolicy(session.getSessionSpawns());" in denial
+        and all(
+            re.search(re.escape(_compact_ts(f"if ({guard})")) + r"\{?return(?:'[^']+'|`[^`]+`);", denial)
+            for guard in guards
+        )
+        and "denial=spawnDenial(request.session,agentName,request.blockedAgent);if(denial)throw" in dispatch
     ):
         changes.append("parent spawn restrictions")
+
+    # Only initialization, task addition/removal, exec expansion and wait may rewrite the list.
+    child = executor.partition("constchildDepth=parentDepth+1;")[2]
+    tool_setup = child.partition("toolNames,outputSchema,")[0]
+    if not ordered(
+        child,
+        "const atMaxDepth = maxRecursionDepth >= 0 && childDepth >= maxRecursionDepth;",
+        "if (agent.tools) { toolNames = structured ? agent.tools : agent.tools.filter(name => name !== 'yield');"
+        "if (agent.spawns !== undefined && !toolNames.includes('task') && !atMaxDepth) {"
+        "toolNames = [...toolNames, 'task']; } }",
+        "if (atMaxDepth && toolNames?.includes('task')) { toolNames = toolNames.filter(name => name !== 'task'); }",
+        "if (toolNames?.includes('exec')) {",
+        "expanded.push('bash'); toolNames = Array.from(new Set(expanded)); }",
+        "if (toolNames && !options.restrictToolNames && !toolNames.includes('wait') &&"
+        "(toolNames.includes('task') || toolNames.includes('bash'))) { toolNames = [...toolNames, 'wait']; }",
+        "const spawnsEnv = atMaxDepth ? '' : agent.spawns === undefined ? '' :"
+        "agent.spawns === '*' ? '*' : agent.spawns.join(',');",
+        "toolNames, outputSchema,", "spawns: spawnsEnv, taskDepth: childDepth,",
+    ) or len(re.findall(r"toolNames=(?!=|>)", tool_setup)) != 5 or re.search(
+        r"toolNames\??\.(?:push|splice|unshift)\(", tool_setup
+    ):
+        changes.append("child tools and delegation")
+    if not (
+        ordered(
+            executor, "const mcpOverrides = cfgTaskAgentMcp.get(settings);",
+            "const declaredMcp = Object.hasOwn(mcpOverrides, agent.name)"
+            "? parseAgentMcp(mcpOverrides[agent.name]) : agent.mcp;",
+            "const mcpServers = intersectMCPServers(options.mcpServers, declaredMcp);",
+            "const enableMCP = !restrictToolNames && (options.enableMCP ?? true) && mcpServers?.length !== 0;",
+            "enableMCP, mcpManager, mcpServers", "scopeMCPManager(mcpManager, mcpServers)",
+        )
+        and ordered(
+            mcp_scope, "function intersectMCPServers(",
+            "if (inherited === undefined) return declared; if (declared === undefined) return inherited;"
+            "const allowed = new Set(inherited); return declared.filter(name => allowed.has(name));",
+        )
+    ):
+        changes.append("MCP scope inheritance")
     lookup, _, disabled = dispatch.partition("disabledAgents=cfgTaskDisabledAgents.get(")
     if not ordered(lookup, "agent = getAgent(agents, agentName)", "if (!agent)", "throw"):
         changes.append("missing agent guard")
@@ -843,13 +914,39 @@ def check_reviewers(timeout: int) -> dict[str, str]:
         dispatch, "if (!schemasAllowed)", "schema: request.outputSchema", "schema: agent.output", "schema: request.session.outputSchema",
     ):
         changes.append("output schema precedence")
+    # Match the input, guard and returned patterns together, not just the source label.
+    model_inputs = dispatch.partition("constmodelResolution={")[2].partition("}")[0]
+    bindings = (
+        "requestModel:request.model", "settingsOverride:agentModelOverrides[agentName]",
+        "agentModel:effectiveAgent.model", "settings:request.session.settings",
+        "activeModelPattern:parentActiveModelPattern", "fallbackModelPattern:request.session.getModelString?.()",
+    )
+    selection = resolver.partition("functionresolveEffectiveAgentModelSelection(")[2]
+    selection = selection.partition("functionresolveAgentModelSelection(")[0].replace("){return", ")return")
     if not (
-        all(signal in dispatch for signal in (
-            "agentModelOverrides=cfgTaskAgentModelOverrides.get(", "settingsOverride:agentModelOverrides[agentName]",
-            "agentModel:effectiveAgent.model", "activeModelPattern:parentActiveModelPattern", "resolveAgentModelSelection(modelResolution)",
-        ))
-        and ordered(resolver, "function resolveEffectiveAgentModelSelection(", "return {source: settingsOverride,",
-                    "return {source: agentModel,", "activeModelPattern?.trim() || fallbackModelPattern?.trim()")
+        ordered(
+            dispatch, "agentModelOverrides = cfgTaskAgentModelOverrides.get(request.session.settings)",
+            "parentActiveModelPattern = perCallModelGrants ? undefined : request.session.getActiveModelString?.();",
+            "const modelResolution = {", "resolveAgentModelSelection(modelResolution)",
+        )
+        and set(model_inputs.rstrip(",").split(",")) == set(bindings)
+        and ordered(
+            selection,
+            "const requestPatterns = resolveConfiguredModelPatterns(requestModel, settings);"
+            "if (requestPatterns.length > 0) return {source: requestModel, patterns: requestPatterns};",
+            "const overridePatterns = resolveConfiguredModelPatterns(settingsOverride, settings);"
+            "if (overridePatterns.length > 0) return {source: settingsOverride, patterns: overridePatterns};",
+            "const configuredAgentPatterns = resolveConfiguredModelPatterns(agentModel, settings);",
+            "if (configuredAgentPatterns.length > 0)",
+            "if (!agentInheritsSessionModel) return {source: agentModel, patterns: configuredAgentPatterns};",
+            "const fallback = activeModelPattern?.trim() || fallbackModelPattern?.trim() ||",
+            "return {patterns: resolveConfiguredModelPatterns(fallback, settings)};",
+        )
+        and ordered(
+            resolver, "function resolveAgentModelSelection(",
+            "const {source, patterns} = resolveEffectiveAgentModelSelection(options);",
+            "return {patterns, role: resolveExplicitModelRole(source, options.settings)};",
+        )
     ):
         changes.append("model precedence")
     if changes:
