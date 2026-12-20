@@ -27,6 +27,9 @@ from dotai_app import skills
 from dotai_app import terminal
 
 
+OMP_MAIN = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/"
+OMP_DISCOVERY_URL = OMP_MAIN + "packages/coding-agent/src/discovery/builtin.ts"
+OMP_MCP_DOC_URL = OMP_MAIN + "docs/mcp-config.md"
 DEFAULT_OMP_MODELS_URL = (
     "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/catalog/src/models.json"
 )
@@ -667,6 +670,28 @@ def check_bootstrap_sources(timeout: int) -> dict[str, Any]:
     return {"status": "FAIL" if errors else "OK", "errors": errors}
 
 
+def check_mcp_discovery(timeout: int) -> dict[str, str]:
+    try:
+        source = fetch_bytes(OMP_DISCOVERY_URL, timeout=timeout).decode()
+        guide = fetch_bytes(OMP_MCP_DOC_URL, timeout=timeout).decode()
+    except (runtime.DotAiError, UnicodeError) as exc:
+        return {"status": "FAIL", "message": f"Cannot read OMP discovery sources: {exc}"}
+    if not source.strip() or not guide.startswith("# "):
+        return {"status": "FAIL", "message": "Missing OMP discovery source or MCP guide"}
+
+    paths = re.findall(r'path\.join\(\s*userAgentDir,\s*"([^"]+)"\s*\),\s*level:\s*"user"', source)
+    changes = []
+    if paths != ["mcp.json", ".mcp.json"] or "userAgentDir = getAgentDir()" not in source:
+        changes.append("agent directory or user file precedence")
+    if "data.mcpServers" not in source:
+        changes.append("native mcpServers container")
+    if "other tools' home-directory configs are never read" not in guide:
+        changes.append("foreign home configuration policy")
+    if changes:
+        return {"status": "DRIFT", "message": "Review OMP MCP discovery: " + ", ".join(changes)}
+    return {"status": "OK", "message": "Native user files and foreign home exclusions match"}
+
+
 def check_skills_engine(metadata_file: Path | None, timeout: int) -> dict[str, Any]:
     expected = f">={skills.SKILLS_NODE_MINIMUM}"
     try:
@@ -764,9 +789,11 @@ def render_human_report(report: dict[str, Any]) -> None:
         if not errors:
             terminal.say(f"  {terminal.badge('OK')} OMP installer and signing assets available; uv installer digest present")
 
-    if "skills" in report:
-        engine = report["skills"]
-        terminal.say(terminal.heading("Skills Node.js Requirement"))
+    for key, title in (("skills", "Skills Node.js Requirement"), ("mcp", "OMP MCP Discovery")):
+        if key not in report:
+            continue
+        engine = report[key]
+        terminal.say(terminal.heading(title))
         terminal.say(f"  {terminal.badge(engine['status'])} {engine['message']}")
 
 
@@ -815,9 +842,11 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
         lines.extend(f"- **FAIL**: {err}" for err in sources["errors"])
         lines.append("")
 
-    if "skills" in report:
-        engine = report["skills"]
-        lines.append(f"### Skills Node.js Requirement (`{engine['status']}`)")
+    for key, title in (("skills", "Skills Node.js Requirement"), ("mcp", "OMP MCP Discovery")):
+        if key not in report:
+            continue
+        engine = report[key]
+        lines.append(f"### {title} (`{engine['status']}`)")
         lines.append(f"- {engine['message']}")
         lines.append("")
 
@@ -830,8 +859,9 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verify routing, Linux package sources and Skills runtime requirements against upstream."
+        description="Verify OMP routing and MCP discovery, Linux package sources and Skills runtime requirements."
     )
+    parser.add_argument("--check-mcp", action="store_true", help="Check upstream OMP user MCP discovery")
     parser.add_argument(
         "--check-routing",
         action="store_true",
@@ -918,7 +948,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     terminal.configure_color("never" if args.json else args.color)
 
-    run_all = not (args.check_routing or args.check_rtk or args.check_bootstraps or args.check_skills)
+    run_all = not (args.check_routing or args.check_rtk or args.check_bootstraps or args.check_skills or args.check_mcp)
 
     report: dict[str, Any] = {}
     statuses: list[str] = []
@@ -952,6 +982,10 @@ def main(argv: list[str] | None = None) -> int:
         if run_all or args.check_skills:
             report["skills"] = check_skills_engine(args.skills_file, args.timeout)
             statuses.append(report["skills"]["status"])
+
+        if run_all or args.check_mcp:
+            report["mcp"] = check_mcp_discovery(args.timeout)
+            statuses.append(report["mcp"]["status"])
     except runtime.DotAiError as exc:
         if args.json:
             print(json.dumps({"status": "FAIL", "error": str(exc)}, indent=2))

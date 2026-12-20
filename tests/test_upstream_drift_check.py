@@ -541,6 +541,12 @@ class UpstreamDriftCheckTests(unittest.TestCase):
             "https://registry.npmjs.org/skills/latest": json.dumps({
                 "version": "99.0.0", "engines": {"node": f">={check_upstream.skills.SKILLS_NODE_MINIMUM}"}
             }).encode(),
+            check_upstream.OMP_DISCOVERY_URL: (
+                b'const userAgentDir = getAgentDir(); expandEnvVarsDeep(data.mcpServers);'
+                b'{path: path.join(userAgentDir, "mcp.json"), level: "user"},'
+                b'{path: path.join(userAgentDir, ".mcp.json"), level: "user"}'
+            ),
+            check_upstream.OMP_MCP_DOC_URL: b"# MCP\\nother tools' home-directory configs are never read",
             "https://omp.sh/install": installer,
             "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh": installer,
             "https://build.stencil.so/api/products/omp/latest/linux-x86_64?channel=stable": b'{"version":"9.1.0"}',
@@ -578,6 +584,23 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("OMP: offline", out)
         self.assertIn("uv: offline", out)
+
+    def test_mcp_scope_changes_and_unavailable_sources_are_distinct(self) -> None:
+        for url, before, after, status in (
+            (check_upstream.OMP_DISCOVERY_URL, b'"user"', b'"project"', "DRIFT"),
+            (check_upstream.OMP_DISCOVERY_URL, b'data.mcpServers', b'data.servers', "DRIFT"),
+            (check_upstream.OMP_MCP_DOC_URL, b'never', b'also', "DRIFT"),
+            (check_upstream.OMP_DISCOVERY_URL, b'', b'', "FAIL"),
+        ):
+            sources = self.bootstrap_sources()
+            sources[url] = sources[url].replace(before, after) if before else b""
+            with self.subTest(before=before), mock.patch.object(
+                check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url],
+            ):
+                code, out, _ = self.run_cli("--check-mcp", "--json")
+                self.assertEqual(json.loads(out)["mcp"]["status"], status)
+                self.assertEqual(code, int(status == "FAIL"))
+                self.assertEqual(self.run_cli("--check-mcp", "--fail-on-outdated")[0], 1)
 
     def test_skills_engine_change_respects_drift_exit_policy(self) -> None:
         fixture = self.write_json(self.root / "skills.json", {"engines": {"node": ">=24.0.0"}})
@@ -631,6 +654,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertEqual(payload["routing"]["status"], "OK")
         self.assertEqual(payload["bootstraps"]["status"], "OK")
         self.assertEqual(payload["skills"]["status"], "OK")
+        self.assertEqual(payload["mcp"]["status"], "OK")
         self.assertEqual(payload["rtk"]["status"], "DRIFT")
         self.assertEqual(payload["rtk"]["pinnedTag"], "v0.50.0")
         self.assertEqual(payload["rtk"]["latestTag"], "v1.2.0")
