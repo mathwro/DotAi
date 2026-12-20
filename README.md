@@ -35,7 +35,7 @@ python dotai.py status
 ## What you get
 
 - **Tools:** Oh My Pi, RTK, Graphify, GitHub CLI, Node.js, uv and curl. [Project graph generation](docs/configuration.md#optional-graphify) is opt-in.
-- **Skills:** selected guidance for implementation, review, testing, planning and web development. See [the exact selections](stack.example.json).
+- **Skills:** [development workflow](docs/extending.md#development-workflow), review, planning and web development. The branch skill calls for verified local commits unless you ask to leave changes uncommitted. Publishing requires separate approval.
 - **Documentation servers:** Context7 and Microsoft Learn via MCP.
 
 ## Everyday use

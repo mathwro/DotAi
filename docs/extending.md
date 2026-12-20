@@ -28,7 +28,7 @@ For a skill that needs persistent, non-secret OMP child-command defaults, repeat
 
 This option saves `ompEnvironment` with the skill entry; `apply` applies it automatically before skill installation. Repeat these options when replacing the same source. Only simple literal values are supported; see [skill environment defaults](configuration.md#skill-environment-defaults) for allowed characters, environment precedence, backups, and runtime requirements. Existing users should prefer accepting the complete recommendation through `recommendations apply --only skills`, so the privacy setting travels with the selected skill.
 
-After synchronization, restart OMP so it discovers newly installed skills. With OMP's default `skills.enableSkillCommands` setting, invoke them as `/skill:<name>` commands, for example `/skill:grilling` or `/skill:commit-and-document`; the shorter `/<name>` form is not the registered command syntax.
+After synchronization, restart OMP so it discovers newly installed skills. With OMP's default `skills.enableSkillCommands` setting, invoke them as `/skill:<name>` commands, for example `/skill:grilling` or `/skill:finalize-branch`; the shorter `/<name>` form is not the registered command syntax.
 
 Normal `apply` runs leave named skills untouched only when their configured-agent files match the GitHub folder tree hash in the skills.sh v3 global lock and its source metadata matches the requested repository. The lock is keyed by skill name, not agent: another agent's independent copy does not prove ownership of the configured target. DotAi checks the entire installed folder, including supporting files and executable modes, rather than trusting a matching name or `SKILL.md` alone. This verifies the local installation, not whether the upstream source has changed.
 
@@ -39,6 +39,14 @@ Public GitHub repository-root spellings such as `owner/repo`, `github:owner/repo
 `./dotai.py update` refreshes every declared skill source from its configured repository/ref, even when installed files match the local lock. It uses the skills and agent from your manifest after any approved recommendations, not every skill in the global lock. Refreshing replaces installed copies, including local edits. Use `./dotai.py update --only skills` to skip package updates and recommendation review. Preview with `./dotai.py update --dry-run`, then restart OMP to load refreshed skills.
 
 Sources without named `checkSkills` cannot be confirmed installed and are still reconciled on each run. Naming the expected skills enables source and content verification; it does not override missing or ambiguous ownership evidence.
+
+## Development workflow
+
+`choosing-branch-structure` guides branch selection and verified local commits at coherent milestones. Say “leave changes uncommitted” to opt out. `pragmatic-debugging` helps with unclear failures; `pragmatic-testing` selects checks based on behavior and risk. “Is this branch ready to release?” asks for an assessment. “Get this branch ready to release” asks `finalize-branch` to check the whole branch, correct stale documentation and commit remaining verified work, not publish it. Required independent reviews depend on available, trusted agents and delegation permission. These are instructions, not enforced controls.
+
+For existing stacks, preview `./dotai.py recommendations --only skills`. Review `mathwro/Skills` and `obra/superpowers` together: the former replaces `commit-and-document` with the new lifecycle skills; the latter drops strict `test-driven-development` and `writing-skills` but keeps verification and review feedback guidance. Adopting only one source can leave competing testing instructions or a coverage gap. Keep specialized skill-authoring workflows project-local.
+
+Back up custom work before accepting retirements. Run `./dotai.py recommendations apply --only skills`, then `./dotai.py plan --only skills` and `./dotai.py apply --only skills`. Restart OMP. For customized or untracked sources, compare selections with `stack.example.json` and merge deliberately rather than enforcing all replacements. Old manifests can still refresh the legacy skill. To revert, restore the previous selections and refresh; this fetches current upstream content, not historical copies. Separately review any newly installed skills left behind.
 
 ## Adopt curated recommendations
 

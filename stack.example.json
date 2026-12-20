@@ -125,8 +125,8 @@
     {
       "source": "obra/superpowers",
       "agent": "universal",
-      "skills": ["test-driven-development", "verification-before-completion", "receiving-code-review", "writing-skills"],
-      "checkSkills": ["test-driven-development", "verification-before-completion", "receiving-code-review", "writing-skills"]
+      "skills": ["verification-before-completion", "receiving-code-review"],
+      "checkSkills": ["verification-before-completion", "receiving-code-review"]
     },
     {
       "source": "mattpocock/skills",
@@ -137,8 +137,8 @@
     {
       "source": "mathwro/Skills",
       "agent": "universal",
-      "skills": ["choosing-branch-structure", "commit-and-document"],
-      "checkSkills": ["choosing-branch-structure", "commit-and-document"]
+      "skills": ["choosing-branch-structure", "finalize-branch", "pragmatic-testing", "pragmatic-debugging"],
+      "checkSkills": ["choosing-branch-structure", "finalize-branch", "pragmatic-testing", "pragmatic-debugging"]
     },
     {
       "source": "emilkowalski/skills",
