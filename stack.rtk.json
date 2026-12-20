@@ -1,6 +1,7 @@
 {
   "$schema": "./stack.schema.json",
   "version": 1,
+  "managedSections": ["packages", "extensions"],
   "packages": [
     {
       "name": "RTK",

@@ -239,7 +239,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     only_sections = getattr(args, "only_sections", None)
     targets = getattr(args, "targets", None)
-    is_scoped = bool(only_sections or targets)
     planning = args.command == "plan"
     mode = args.operation if planning else args.command
     preview = planning or (args.command == "recommendations" and not args.action)
@@ -274,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
         elif manifests.initialize_default_manifest(args.manifest):
             app_state.record_initialized_baseline(args.manifest)
         manifest = manifests.load_manifest(source, allow_legacy_routing=allow_legacy_routing)
+        if args.command == "recommendations" and "managedSections" in manifest:
+            raise runtime.DotAiError("Recommendations require a full manifest without 'managedSections'.")
     except (OSError, runtime.DotAiError) as exc:
         terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
         return 2
@@ -287,6 +288,9 @@ def main(argv: list[str] | None = None) -> int:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
     runner = runtime.Runner(platform_name, preview or getattr(args, "dry_run", False), args.verbose, planning=planning)
+    is_scoped = bool(only_sections or targets) or (
+        mode in integrations.COMMAND_SECTIONS and "managedSections" in manifest
+    )
     guided = (
         args.command == "update" and not args.stack_only and not is_scoped and not runner.dry_run
         and sys.stdin.isatty() and sys.stdout.isatty()

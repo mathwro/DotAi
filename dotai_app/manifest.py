@@ -21,6 +21,9 @@ DEFAULT_MANIFEST = runtime.ROOT / "stack.json"
 EXAMPLE_MANIFEST = runtime.ROOT / "stack.example.json"
 
 
+MANAGED_SECTIONS = ("packages", "extensions", "skills", "plugins", "mcp")
+
+
 SUPPORTED_ROUTING_PROVIDERS = frozenset({"github-copilot", "openai-codex", "anthropic"})
 
 
@@ -256,6 +259,17 @@ def validate_manifest(data: Any, *, allow_legacy_routing: bool = False) -> dict[
         raise runtime.DotAiError("Manifest root must be an object")
     if type(data.get("version")) is not int or data["version"] != 1:
         raise runtime.DotAiError("Manifest 'version' must be 1")
+    if "managedSections" in data:
+        sections = data["managedSections"]
+        if (
+            not isinstance(sections, list) or not sections
+            or any(section not in MANAGED_SECTIONS for section in sections)
+            or len(set(sections)) != len(sections)
+        ):
+            raise runtime.DotAiError(
+                "Manifest 'managedSections' must be a non-empty array of unique sections: "
+                + ", ".join(MANAGED_SECTIONS)
+            )
     for section in ("packages", "skills", "marketplaces", "plugins"):
         if not isinstance(data.get(section), list):
             raise runtime.DotAiError(f"Manifest '{section}' must be an array")

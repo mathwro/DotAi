@@ -258,8 +258,8 @@ def remove_integration(
 
 
 COMMAND_SECTIONS: dict[str, tuple[str, ...]] = {
-    "apply": ("packages", "extensions", "skills", "plugins", "mcp"),
-    "update": ("packages", "extensions", "skills", "plugins", "mcp"),
+    "apply": manifests.MANAGED_SECTIONS,
+    "update": manifests.MANAGED_SECTIONS,
     "status": ("packages", "skills", "plugins", "extensions", "routing", "mcp"),
 }
 
@@ -295,8 +295,13 @@ def scope_manifest(
     only_sections: list[str] | None = None,
     targets: list[str] | None = None,
 ) -> tuple[dict[str, Any], set[str]]:
-    valid_sections = set(COMMAND_SECTIONS[command])
-    active_sections = set(only_sections) & valid_sections if only_sections else set(valid_sections)
+    valid_sections = manifest.get("managedSections", COMMAND_SECTIONS[command])
+    active_sections = set(only_sections or valid_sections)
+    excluded = active_sections.difference(valid_sections)
+    if excluded:
+        raise runtime.DotAiError(
+            "Section outside manifest 'managedSections': " + ", ".join(sorted(excluded))
+        )
     if not targets:
         scoped = dict(manifest)
         if "packages" not in active_sections:

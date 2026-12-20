@@ -39,6 +39,12 @@ args = sys.argv[2:]
 with log_path.open("a", encoding="utf-8") as handle:
     handle.write(json.dumps({"tool": tool, "args": args}) + "\n")
 
+if tool == "rtk":
+    if args == ["init", "-g", "--agent", "pi"]:
+        (home / ".pi/agent/extensions/rtk.ts").write_text("// initialized\n")
+        sys.exit(0)
+    sys.exit(2)
+
 if tool == "pkg":
     action = args[0]
     pkg_name = args[1]
@@ -159,7 +165,7 @@ class ScopedExecutionTests(unittest.TestCase):
             if command == ["npx", "--version"]:
                 return subprocess.CompletedProcess(command, 0)
             if isinstance(command, list) and command:
-                if command[0] in ("npx", "omp"):
+                if command[0] in ("npx", "omp", "rtk"):
                     command = [sys.executable, str(logger_script), command[0], *command[1:]]
                 elif command[0] == "testpkg":
                     command = [sys.executable, str(logger_script), "pkg", *command[1:]]
@@ -264,8 +270,10 @@ class ScopedExecutionTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+    def run_cli(self, argv: list[str], *, tty: bool = False) -> tuple[int, str, str]:
         out = io.StringIO()
+        if tty:
+            out.isatty = lambda: True
         err = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -309,6 +317,95 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertIn("doctor", checks)
         self.assertIn("status", checks)
         self.assertNotIn("recommendations", checks)
+
+    def optional_rtk_recipe(self) -> dict:
+        recipe = json.loads((ROOT / "stack.rtk.json").read_text(encoding="utf-8"))
+        # Substitute local package operations, retaining the recipe's real Pi configuration.
+        for key in ("check", "install", "update"):
+            recipe["packages"][0][key] = self.manifest_data["packages"][0][key]
+        return recipe
+
+    def test_managed_sections_reject_invalid_or_ambiguous_scopes(self) -> None:
+        for sections in (None, [], "packages", ["routing"], ["skills", "skills"], ["packages", {}]):
+            with self.subTest(sections=sections):
+                self.write_manifests({**self.manifest_data, "managedSections": sections})
+                code, _, err = self.run_cli(["validate"])
+                self.assertEqual(code, 2)
+                self.assertIn("managedSections", err)
+
+    def test_optional_recipe_preserves_managed_defaults_even_on_interactive_update(self) -> None:
+        self.write_manifests(self.optional_rtk_recipe(), self.manifest_data)
+        defaults = b"USER_SETTING=on\n" + BEGIN_ENV + b"DISABLE_TELEMETRY=1\nOTHER=on\n" + END_ENV
+        self.env_target.write_bytes(defaults)
+        source = self.home / ".pi/agent/extensions/rtk.ts"
+        source.unlink()
+        for args in (["plan"], ["plan", "update"], ["apply"], ["update"],
+                     ["apply", "--only", "packages", "--only", "extensions"], ["update", "--target", "RTK"]):
+            with (
+                self.subTest(args=args),
+                mock.patch.object(sys.stdin, "isatty", return_value=True),
+                mock.patch.object(cli.self_update, "offer", side_effect=AssertionError("guided update")),
+            ):
+                code, out, err = self.run_cli(args, tty=True)
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(self.env_target.read_bytes(), defaults)
+                self.assertNotIn("OMP skill environment", out)
+                self.assertNotIn("Graphify", out)
+                if args[0] == "plan":
+                    self.assertIn("Install RTK", out)
+                    self.assertIn("Register ~/.pi/agent/extensions/rtk.ts", out)
+                    self.assertFalse(source.exists())
+                else:
+                    self.assertTrue(source.is_file())
+                    config = json.loads((self.home / ".omp/global.json").read_text(encoding="utf-8"))
+                    self.assertEqual(config["extensions"], ["~/.pi/agent/extensions/rtk.ts"])
+
+    def test_optional_recipe_cannot_expand_scope_or_adopt_baseline(self) -> None:
+        self.write_manifests(self.optional_rtk_recipe(), self.manifest_data)
+        before = self.manifest_path.read_bytes()
+        for args in (["apply", "--only", "skills"], ["update", "--only", "packages", "--only", "mcp"],
+                     ["plan", "--only", "plugins"], ["status", "--only", "skills"],
+                     ["recommendations"], ["recommendations", "apply"],
+                     ["recommendations", "apply", "--only", "skills", "--enforce"]):
+            with self.subTest(args=args):
+                code, _, err = self.run_cli(args)
+                self.assertEqual(code, 2)
+                self.assertIn("managedSections", err)
+                self.assertEqual(self.manifest_path.read_bytes(), before)
+                self.assertEqual(self.logged_commands(), [])
+
+    def test_cli_only_rtk_does_not_initialize_pi_or_register_an_extension(self) -> None:
+        recipe = self.optional_rtk_recipe()
+        del recipe["packages"][0]["configure"]
+        recipe["ompExtensions"] = []
+        self.write_manifests(recipe)
+        source = self.home / ".pi/agent/extensions/rtk.ts"
+        source.unlink()
+        for operation in ("apply", "update"):
+            code, out, err = self.run_cli([operation])
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("RTK", json.loads((self.home / "packages.json").read_text(encoding="utf-8")))
+            self.assertFalse(source.exists())
+            self.assertFalse((self.home / ".omp/global.json").exists())
+
+    def test_fresh_baseline_does_not_offer_rtk_installation_or_registration(self) -> None:
+        self.example_path.write_bytes((ROOT / "stack.example.json").read_bytes())
+        self.manifest_path.unlink()
+        code, out, err = self.run_cli(["init"])
+        self.assertEqual(code, 0, out + err)
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", b"")):
+            code, out, err = self.run_cli(["--platform", "ubuntu", "plan", "--only", "packages", "--only", "extensions"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("Install Oh My Pi", out)
+        self.assertNotIn("rtk", out.lower())
+
+    def test_full_manifest_with_no_skills_still_removes_managed_defaults(self) -> None:
+        self.write_manifests({**self.manifest_data, "packages": [], "skills": [], "marketplaces": [],
+                              "plugins": [], "ompExtensions": [], "mcp": {"target": str(self.mcp_target), "servers": {}}})
+        self.env_target.write_bytes(b"USER_SETTING=on\n" + BEGIN_ENV + b"OTHER=on\n" + END_ENV)
+        code, out, err = self.run_cli(["apply"])
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.env_target.read_bytes(), b"USER_SETTING=on\n")
 
     def test_plan_previews_update_without_applying_or_adopting_recommendations(self) -> None:
         self.manifest_data["packages"][1]["updateGroup"] = "dependency"
