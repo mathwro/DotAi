@@ -456,6 +456,130 @@ class BaselineRecommendationTests(unittest.TestCase):
                     self.assertEqual(entry in output.getvalue(), notice, output.getvalue())
                 self.assertEqual(self.path.read_bytes(), original)
 
+    def test_partial_guidance_migration_preserves_alias_and_recovers_after_install_failure(self) -> None:
+        previous = {"source": "owner/guides", "skills": ["legacy"], "checkSkills": ["legacy"]}
+        replacement = {"source": "owner/guides", "skills": ["alpha"], "checkSkills": ["alpha"]}
+        providers = {name: {"url": f"https://{name}.example.com/mcp"} for name in ("catalog", "manual", "team")}
+        custom = {**providers["team"], "timeout": 45, "instructions": True}
+        local = minimal_manifest(str(self.mcp_target))
+        local["skills"] = [previous]
+        local["mcp"]["servers"] = {**providers, "team": custom}
+        example = minimal_manifest(str(self.mcp_target))
+        example["skills"] = [replacement]
+        policies = {name: {**server, "instructions": False} for name, server in providers.items()}
+        example["mcp"]["servers"] = policies
+        self.write_manifests(local, example)
+        state.save_managed_recommendations(self.path, [previous])
+        state.save_managed_stack_baseline(self.path, {"packages": [], "mcpServers": providers, "ompExtensions": []})
+
+        legacy = self.root / ".agents" / "skills" / "legacy"
+        legacy.mkdir(parents=True)
+        (legacy / "SKILL.md").write_text("# Legacy\n", encoding="utf-8")
+        alias = {**providers["catalog"], "headers": {"X-Api-Key": "CATALOG_API_KEY"}}
+        installed = {"mcpServers": {"account": alias, "manual": providers["manual"], "team": custom}}
+        self.mcp_target.parent.mkdir(parents=True)
+        self.mcp_target.write_text(json.dumps(installed), encoding="utf-8")
+        command = ["--manifest", str(self.path)]
+        review = [*command, "recommendations", "apply"]
+
+        # Accept just the first policy. Declining the skill must not retire its installed copy.
+        with (
+            mock.patch("builtins.input", side_effect=["e", "n", "y", "n"]),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("unexpected installer")),
+            contextlib.redirect_stdout(io.StringIO()) as proposal,
+        ):
+            self.assertEqual(cli.main(review), 0)
+        self.assertIn("after: alpha", proposal.getvalue())
+        partial = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(partial["skills"], [previous])
+        self.assertEqual(partial["mcp"]["servers"], {**local["mcp"]["servers"], "catalog": policies["catalog"]})
+        self.assertTrue((legacy / "SKILL.md").is_file())
+
+        record = {"name": "legacy", "source": "owner/guides", "scope": "global", "path": str(legacy), "agents": []}
+        with (
+            mock.patch("builtins.input", return_value="a"),
+            mock.patch("dotai_app.skills.skill_runtime_error", return_value=None),
+            mock.patch.object(runtime.Runner, "output", side_effect=[json.dumps([record]), "[]"]),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("adoption must not install")),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cli.main(review), 0)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(json.loads(self.mcp_target.read_text(encoding="utf-8")), installed)
+        adopted = self.path.read_bytes()
+        self.assertEqual(json.loads(adopted)["skills"], [replacement])
+        self.assertEqual(json.loads(adopted)["mcp"]["servers"], {**policies, "team": custom})
+
+        with (
+            mock.patch("dotai_app.skills.skill_runtime_error", return_value=None),
+            mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "fetch failed")),
+            contextlib.redirect_stdout(io.StringIO()) as failed,
+        ):
+            self.assertEqual(cli.main([*command, "apply"]), 1)
+        self.assertIn("MCP server instructions", failed.getvalue())
+        self.assertIn("replacement guidance", failed.getvalue())
+        self.assertIn("apply --only skills", failed.getvalue())
+        self.assertNotIn("CATALOG_API_KEY", failed.getvalue())
+        self.assertFalse((self.state_dir / "state.json").exists())
+        self.assertEqual(state.managed_recommendations(self.path), [replacement])
+        self.assertEqual(json.loads(self.mcp_target.read_bytes())["mcpServers"], {
+            "account": {**alias, "instructions": False}, "manual": policies["manual"], "team": custom,
+        })
+
+        def install(argv, **kwargs):
+            name = argv[argv.index("--skill") + 1]
+            folder = legacy.parent / name
+            folder.mkdir()
+            (folder / "SKILL.md").write_bytes(b"# Alpha\n")
+            lock = self.root / "xdg" / "skills" / ".skill-lock.json"
+            lock.parent.mkdir(parents=True)
+            lock.write_text(json.dumps({"version": 3, "skills": {name: {
+                "source": "owner/guides", "sourceType": "github", "sourceUrl": "https://github.com/owner/guides.git",
+                "skillPath": f"skills/{name}/SKILL.md", "skillFolderHash": "0ae35bdd602b22221c7503baa29f72fd9f115298",
+            }}}), encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch("dotai_app.skills.skill_runtime_error", return_value=None),
+            mock.patch.object(subprocess, "run", side_effect=install),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cli.main([*command, "apply", "--only", "skills"]), 0)
+        self.assertTrue((legacy.parent / "alpha" / "SKILL.md").is_file())
+        with (
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("unexpected reinstall")),
+            contextlib.redirect_stdout(io.StringIO()) as repeated,
+        ):
+            self.assertEqual(cli.main([*command, "apply"]), 0)
+            self.assertEqual(cli.main([*command, "status", "--only", "skills", "--only", "mcp"]), 0)
+        self.assertNotIn("replacement guidance", repeated.getvalue())
+        self.assertEqual(self.path.read_bytes(), adopted)
+        backups = self.mcp_target.parent.glob("mcp.json.bak.*")
+        self.assertEqual([json.loads(path.read_bytes()) for path in backups], [installed])
+
+    def test_skill_failure_warns_only_for_successfully_reconciled_instruction_opt_outs(self) -> None:
+        local = minimal_manifest(str(self.mcp_target))
+        local["skills"] = [{"source": "owner/guides", "skills": ["alpha"]}]
+        local["mcp"]["servers"] = {
+            "default": {"url": "https://default.example.com"},
+            "enabled": {"url": "https://enabled.example.com", "instructions": True},
+            "blocked": {"url": "https://blocked.example.com", "instructions": False},
+            "quiet": {"url": "https://quiet.example.com", "instructions": False},
+        }
+        self.write_manifests(local, local)
+        self.mcp_target.parent.mkdir(parents=True)
+        self.mcp_target.write_text('{"disabledServers": ["blocked"]}', encoding="utf-8")
+        for server in ("default", "enabled", "blocked", "quiet"):
+            with (
+                self.subTest(server=server),
+                mock.patch("dotai_app.skills.skill_runtime_error", return_value="missing installer"),
+                contextlib.redirect_stdout(io.StringIO()) as report,
+            ):
+                self.assertEqual(cli.main([
+                    "--manifest", str(self.path), "update", "--target", "owner/guides", "--target", server,
+                ]), 1)
+                self.assertEqual("replacement guidance" in report.getvalue(), server == "quiet")
+
     def test_retired_skill_failure_during_stack_review_restores_manifest_and_preserves_state(self) -> None:
         retired_skill = {
             "source": "owner/retired",

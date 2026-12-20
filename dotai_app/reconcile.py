@@ -47,13 +47,16 @@ def reconcile(
                 runner.update_failed("extensions", extensions[0] if len(extensions) == 1 else None)
             else:
                 runner.update_results.append("Reconciled: OMP extensions")
+    skills_failed = False
     if active_sections is None or "skills" in active_sections:
         if manifest["skills"]:
             runner.plan_section("Skills")
+        failures_before = len(runner.failures)
         skill_manager.reconcile_skills(
             manifest, runner, update_skills=mode == "update" or force or update_skills,
             preserve_existing_env=preserve_skill_env, report_update=reporting,
         )
+        skills_failed = bool(manifest["skills"]) and len(runner.failures) > failures_before
     if active_sections is None or "plugins" in active_sections:
         if manifest["plugins"] or manifest["marketplaces"]:
             runner.plan_section("Marketplaces and plugins")
@@ -78,9 +81,20 @@ def reconcile(
         except (OSError, runtime.DotAiError) as exc:
             runner.failures.append(str(exc))
             runner.say(f"{terminal.badge('FAIL')} MCP: {exc}")
+        servers = manifest["mcp"]["servers"]
+        mcp_failed = len(runner.failures) > failures_before
+        if (
+            skills_failed and not mcp_failed and not runner.dry_run
+            and any(server.get("instructions") is False for server in servers.values())
+        ):
+            runner.say(
+                f"{terminal.badge('UNVERIFIED')} Some MCP server instructions are disabled, "
+                "but skill installation failed, so replacement guidance may be missing. "
+                f"Fix the skill error and retry {mode} --only skills with the same manifest, "
+                "skill targets and refresh options, then restart OMP."
+            )
         if reporting:
-            servers = manifest["mcp"]["servers"]
-            if len(runner.failures) > failures_before:
+            if mcp_failed:
                 runner.update_failed("mcp", next(iter(servers)) if len(servers) == 1 else None)
             elif servers:
                 runner.update_results.append("Reconciled: MCP configuration")
