@@ -549,7 +549,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
             """,
             SKILLS_SRC + "commands/add/add.ts": b"""
                 const ADD_OPTIONS = { 'no-telemetry': { type: 'boolean' } };
-                const options = { noTelemetry: values['no-telemetry'] };
+                const options: AddOptions = { noTelemetry: values['no-telemetry'] };
                 const repoPrivacyPromise = repoInfoPromise.then((info) => (info ? info.private : null));
                 const canFetchAudit = !options.bypassAudit && isAuditEnabled() && !!auditRepo;
                 const auditPromise = canFetchAudit
@@ -568,7 +568,11 @@ class UpstreamDriftCheckTests(unittest.TestCase):
                 } else if (config.telemetry !== undefined) {
                   setTelemetryEnabled(config.telemetry);
                 }
-                if (auditFields.enabled !== undefined || auditFields.exclude !== undefined) {
+                if (overrides.auditOverride === true) {
+                  setAuditPolicy({ forceEnabled: true, enabled: true, exclude: auditFields.exclude });
+                } else if (overrides.auditOverride === false) {
+                  setAuditPolicy({ enabled: false, exclude: auditFields.exclude });
+                } else if (auditFields.enabled !== undefined || auditFields.exclude !== undefined) {
                   setAuditPolicy({ enabled: auditFields.enabled ?? true, exclude: auditFields.exclude });
                 } else if (config.telemetry === false || overrides.noTelemetry) {
                   // Keep assessments independent of usage reporting.
@@ -683,18 +687,57 @@ class UpstreamDriftCheckTests(unittest.TestCase):
                 self.assertEqual(code, int(status == "FAIL"))
                 self.assertEqual(self.run_cli("--check-mcp", "--fail-on-outdated")[0], 1)
 
+    def test_skills_formatting_and_unrelated_options_do_not_trigger_drift(self) -> None:
+        sources = self.bootstrap_sources()
+        for path, before, after in (
+            ("cli.ts", b"noTelemetry: addOpts.noTelemetry, auditOverride: addOpts.audit,",
+             b'auditOverride:addOpts.audit, extra: true, "noTelemetry" : addOpts.noTelemetry'),
+            ("commands/add/add.ts", b"type: 'boolean'", b"short: 't', type : 'boolean',"),
+            ("commands/add/add.ts", b"const options: AddOptions =", b"const parsed ="),
+            ("commands/add/add.ts", b"isPrivate === false ?", b"isPrivate===false\n?"),
+            ("config/cli.ts", b"enabled: auditFields.enabled ?? true, exclude: auditFields.exclude",
+             b"exclude:auditFields.exclude, other: 1, enabled:auditFields.enabled??true,"),
+            ("config/cli.ts", b"setAuditPolicy({ enabled: true });", b"setAuditPolicy ( { extra:1, enabled:true, } );"),
+            ("utils/telemetry.ts", b"if (!isEnabled()) return;", b"if(!isEnabled( )) /* disabled */ return ;"),
+            ("security/audit.ts", b"source, skills: uniqueSlugs.join(',')",
+             b"skills : uniqueSlugs.join( ',' ), source,"),
+        ):
+            url = SKILLS_SRC + path
+            self.assertIn(before, sources[url])
+            sources[url] = sources[url].replace(before, after)
+        for url in sources:
+            if url.startswith(SKILLS_SRC):
+                sources[url] = sources[url].replace(b"'", b'"')
+        with mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url]):
+            code, out, _ = self.run_cli("--check-skills", "--json", "--fail-on-outdated")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["skills"]["status"], "OK")
+
     def test_skills_source_drift_identifies_policy_and_respects_exit_policy(self) -> None:
         for path, before, after, issue in (
             ("commands/add/add.ts", b"'no-telemetry':", b"'private':", "telemetry"),
             ("cli.ts", b"noTelemetry: addOpts.noTelemetry", b"noTelemetry: false", "telemetry"),
+            ("cli.ts", b"auditOverride: addOpts.audit", b"auditOverride: addOpts.audit ?? true", "assessment"),
+            ("cli.ts", b"auditOverride: addOpts.audit,", b"}, {auditOverride: addOpts.audit,", "assessment"),
+            ("config/cli.ts", b"auditOverride: options.auditOverride", b"auditOverride: true", "assessment"),
+            ("config/cli.ts", b"auditOverride: options.auditOverride,",
+             b"}, {auditOverride: options.auditOverride,", "assessment"),
+            ("config/cli.ts", b"overrides.auditOverride === true", b"overrides.auditOverride !== false", "assessment"),
             ("config/cli.ts", b"setTelemetryEnabled(false)", b"setTelemetryEnabled(true)", "telemetry"),
             ("utils/telemetry.ts", b"if (!isEnabled()) return;", b"", "telemetry"),
-            ("config/cli.ts", b"enabled: true", b"enabled: false", "assessment"),
+            ("utils/telemetry.ts", b"if (!isEnabled()) return;", b"send(); if (!isEnabled()) return;", "telemetry"),
+            ("config/cli.ts", b"{ enabled: true }", b"{ enabled: false }", "assessment"),
+            ("config/cli.ts", b"{ enabled: true }", b"{ forceEnabled: true, enabled: true }", "assessment"),
+            ("config/cli.ts", b"auditFields.exclude !== undefined", b"false", "assessment"),
             ("config/cli.ts", b"enabled: auditFields.enabled ?? true", b"enabled: true", "assessment"),
             ("security/audit.ts", b"DO_NOT_TRACK", b"OTHER", "assessment"),
             ("security/audit.ts", b"DISABLE_TELEMETRY", b"OTHER", "assessment"),
             ("security/audit.ts", b"!isAuditExcluded", b"isAuditExcluded", "assessment"),
+            ("security/audit.ts", b"&& !isEnvOptOut", b"|| !isEnvOptOut", "assessment"),
+            ("security/audit.ts", b"uniqueSlugs.join", b"skillSlugs.join", "assessment"),
+            ("commands/add/add.ts", b"info.private : null", b"info.private : false", "assessment"),
             ("commands/add/add.ts", b"isPrivate === false", b"!isPrivate", "assessment"),
+            ("commands/add/add.ts", b"= canFetchAudit", b"= !canFetchAudit", "assessment"),
             ("commands/add/add.ts", b"isAuditEnabled()", b"isTelemetryEnabled()", "assessment"),
         ):
             sources = self.bootstrap_sources()
@@ -712,7 +755,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
                 self.assertEqual(self.run_cli("--check-skills", "--fail-on-outdated")[0], 1)
 
     def test_skills_source_outage_preserves_node_diagnostic_without_claiming_policy_drift(self) -> None:
-        for source in (b"", b"\xff", check_upstream.runtime.DotAiError("offline")):
+        for source in (b"", b"<html>not found</html>", b"\xff", check_upstream.runtime.DotAiError("offline")):
             metadata = json.dumps({"gitHead": SKILLS_REVISION, "engines": {"node": ">=24.0.0"}}).encode()
             with self.subTest(source=source), mock.patch.object(
                 check_upstream, "fetch_bytes", side_effect=[metadata, source],

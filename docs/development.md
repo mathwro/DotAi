@@ -126,7 +126,9 @@ Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit o
 
 `rtk python3 scripts/check_upstream.py --check-skills` compares [`skills@latest`](https://registry.npmjs.org/skills/latest) `engines.node` with `>=` plus DotAi's `SKILLS_NODE_MINIMUM`. It also reads the [public CLI source](https://github.com/vercel-labs/skills) at the npm release's `gitHead`. The weekly check looks for `add --no-telemetry` disabling usage reporting while keeping assessments for confirmed-public repositories subject to `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, audit settings and exclusions. It neither runs the CLI nor requests assessments. It cannot verify an installed revision or guarantee that assessments are available.
 
-A version bump alone is `OK`. A changed range or source signal is `DRIFT` (exit `1` with `--fail-on-outdated`, otherwise `0`). Review the reported revision before changing DotAi: a refactor can change these signals without changing behavior. Unavailable sources, invalid metadata or missing declarations are `FAIL` (exit `1`). Add `--skills-file path/to/metadata.json` to check only the Node.js requirement offline, even if the saved response includes `gitHead`.
+The check looks for guards and option values in the relevant functions and calls. Whitespace, single versus double quotes, property order and unrelated options in flat objects do not matter. This is a compatibility warning, not a privacy guarantee: a refactor can hide a signal, and a new reporting path can go unnoticed.
+
+A version bump alone is `OK`. A changed range or source signal is `DRIFT` (exit `1` with `--fail-on-outdated`, otherwise `0`). Review the reported revision before changing DotAi. Unavailable sources, invalid metadata or missing `engines.node` or `gitHead` are `FAIL` (exit `1`). Add `--skills-file path/to/metadata.json` to check only the Node.js requirement offline, even if the saved response includes `gitHead`.
 
 `rtk python3 scripts/check_upstream.py --check-rtk` checks the optional Linux RTK recipe in `stack.rtk.json`. Use `--manifest path/to/stack.json` to check another manifest that declares RTK.
 

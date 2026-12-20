@@ -706,13 +706,36 @@ def check_mcp_discovery(timeout: int) -> dict[str, str]:
 
 
 def _skills_policy_changes(revision: str, timeout: int) -> list[str]:
+    def compact(text: str) -> str:
+        # Keep spaces inside flag names and string values significant.
+        return re.sub(
+            r"""('[^'\n]*'|"[^"\n]*")|//[^\n]*|/\*[\s\S]*?\*/|\s+""",
+            lambda m: f"'{m[1][1:-1]}'" if m[1] else "",
+            text,
+        )
+
     def source(path: str) -> str:
         url = f"https://raw.githubusercontent.com/vercel-labs/skills/{revision}/src/{path}"
         text = fetch_bytes(url, timeout=timeout).decode()
         if not text.strip() or text.lstrip().startswith("<"):
             raise runtime.DotAiError(f"Missing Skills CLI source: {path}")
-        # Ignore formatting and standalone comments between a condition and its action.
-        return " ".join(re.sub(r"(?m)^[ \t]*//.*$", "", text).split())
+        return re.sub(r"'(\w+)':", r"\1:", compact(text))
+
+    def has_fields(text: str, prefix: str, *fields: str, forbid_force: bool = False) -> bool:
+        # Require complete properties in the same flat object, not fragments from unrelated calls.
+        pattern = re.escape(compact(prefix)) + r"\{([^{}]*)\}"
+        for match in re.finditer(pattern, text):
+            body = f",{match[1]},"
+            if forbid_force and ",forceEnabled:" in body:
+                continue
+            if all(f",{compact(field)}," in body for field in fields):
+                return True
+        return False
+
+    def function_start(text: str, name: str) -> str:
+        # Only inspect the leading guards, up to the first closing brace.
+        match = re.search(r"function" + name + r"\([^)]*\)(?::\w+)?\{([^}]*)", text)
+        return match[1] if match else ""
 
     cli = source("cli.ts")
     add = source("commands/add/add.ts")
@@ -722,34 +745,65 @@ def _skills_policy_changes(revision: str, timeout: int) -> list[str]:
 
     changes = []
     if not (
-        "'no-telemetry': { type: 'boolean' }" in add
-        and "noTelemetry: values['no-telemetry']" in add
-        and "noTelemetry: addOpts.noTelemetry, auditOverride: addOpts.audit" in cli
-        and "noTelemetry: options.noTelemetry || args.includes('--no-telemetry')" in config
-        and "if (overrides.noTelemetry) { setTelemetryEnabled(false);" in config
+        has_fields(add, "'no-telemetry':", "type: 'boolean'")
+        and re.search(r"[{,]noTelemetry:values\['no-telemetry'\][,}]", add)
+        and compact("if (overrides.noTelemetry) { setTelemetryEnabled(false);") in config
     ):
         changes.append("add --no-telemetry handling")
     if not (
-        "configuredTelemetryEnabled = enabled;" in telemetry
-        and "return configuredTelemetryEnabled ?? true;" in telemetry
-        and "function track(data: TelemetryData): void { if (!isEnabled()) return;" in telemetry
+        compact("configuredTelemetryEnabled = enabled;") in function_start(telemetry, "setTelemetryEnabled")
+        and compact("return configuredTelemetryEnabled ?? true;") in function_start(telemetry, "isEnabled")
+        and function_start(telemetry, "track").startswith(compact("if (!isEnabled()) return;"))
     ):
         changes.append("usage telemetry guard")
     if not (
-        "setAuditPolicy({ enabled: auditFields.enabled ?? true, exclude: auditFields.exclude }); } "
-        "else if (config.telemetry === false || overrides.noTelemetry) { setAuditPolicy({ enabled: true });" in config
-        and "if (auditPolicy?.enabled === false) return false; if (auditPolicy?.enabled === true) { "
-        "return !isEnvOptOut(process.env.DISABLE_TELEMETRY) && !isEnvOptOut(process.env.DO_NOT_TRACK);" in audit
-        and "return normalized !== '0' && normalized !== 'false';" in audit
-        and "(slug) => !isAuditExcluded(getAuditPolicy()?.exclude, source, slug)" in audit
+        has_fields(cli, "loadCliConfig(restArgs,", "noTelemetry: addOpts.noTelemetry", "auditOverride: addOpts.audit")
+        and has_fields(
+            config, "applyRuntimeConfig(loaded.config,",
+            "noTelemetry: options.noTelemetry || args.includes('--no-telemetry')", "auditOverride: options.auditOverride",
+        )
     ):
-        changes.append("assessment policy, exclusions or environment opt-outs")
+        changes.append("add telemetry and assessment option forwarding")
     if not (
-        "repoPrivacyPromise = repoInfoPromise.then((info) => (info ? info.private : null))" in add
-        and "canFetchAudit = !options.bypassAudit && isAuditEnabled() && !!auditRepo;" in add
-        and "canFetchAudit ? repoPrivacyPromise.then((isPrivate) => "
-        "isPrivate === false ? fetchAuditData(auditRepo, auditSlugs) : null" in add
-        and "new URLSearchParams({ source, skills: uniqueSlugs.join(',') })" in audit
+        has_fields(
+            config, "if (overrides.auditOverride === true) { setAuditPolicy(",
+            "forceEnabled: true", "enabled: true", "exclude: auditFields.exclude",
+        )
+        and has_fields(
+            config, "else if (overrides.auditOverride === false) { setAuditPolicy(",
+            "enabled: false", forbid_force=True,
+        )
+    ):
+        changes.append("assessment overrides")
+    if not (
+        has_fields(
+            config, "else if (auditFields.enabled !== undefined || auditFields.exclude !== undefined) { setAuditPolicy(",
+            "enabled: auditFields.enabled ?? true", "exclude: auditFields.exclude", forbid_force=True,
+        )
+        and has_fields(
+            config, "else if (config.telemetry === false || overrides.noTelemetry) { setAuditPolicy(",
+            "enabled: true", forbid_force=True,
+        )
+    ):
+        changes.append("assessment settings or telemetry independence")
+
+    enabled = function_start(audit, "isAuditEnabled")
+    if not (
+        compact("if (auditPolicy?.forceEnabled) return true;") in enabled
+        and compact("if (auditPolicy?.enabled === false) return false;") in enabled
+        and compact("if (auditPolicy?.enabled === true) { return !isEnvOptOut(process.env.DISABLE_TELEMETRY) "
+                    "&& !isEnvOptOut(process.env.DO_NOT_TRACK);") in enabled
+        and compact("return normalized !== '0' && normalized !== 'false';") in function_start(audit, "isEnvOptOut")
+    ):
+        changes.append("assessment environment opt-outs")
+    if compact(".filter((slug) => !isAuditExcluded(getAuditPolicy()?.exclude, source, slug))") not in audit:
+        changes.append("assessment exclusions")
+    if not (
+        compact("repoPrivacyPromise = repoInfoPromise.then((info) => (info ? info.private : null));") in add
+        and compact("canFetchAudit = !options.bypassAudit && isAuditEnabled() && !!auditRepo;") in add
+        and compact("= canFetchAudit ? repoPrivacyPromise.then((isPrivate) => "
+                    "isPrivate === false ? fetchAuditData(auditRepo, auditSlugs) : null)") in add
+        and has_fields(audit, "new URLSearchParams(", "source", "skills: uniqueSlugs.join(',')")
     ):
         changes.append("confirmed-public assessment requests")
     return changes
