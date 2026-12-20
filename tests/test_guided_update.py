@@ -62,6 +62,31 @@ class GuidedUpdateTests(unittest.TestCase):
         self.assertIn('1 adopted', output)
         self.assertIn('1 declined', output)
 
+    def test_guided_policy_update_keeps_personal_headers_out_of_ownership(self):
+        old = self.servers['one']
+        self.local['mcp']['servers'] = dict(self.servers)
+        self.path.write_text(json.dumps(self.local), encoding='utf-8')
+        state.record_initialized_baseline(self.path)
+        custom = {**old, 'headers': {'X-Key': '${DOCS_KEY}'}}
+        self.local['mcp']['servers']['one'] = custom
+        self.path.write_text(json.dumps(self.local), encoding='utf-8')
+        desired = {**old, 'instructions': False}
+        policies = {'one': desired, 'two': {**self.servers['two'], 'instructions': False}}
+        self.example.write_text(json.dumps({
+            **self.local, 'mcp': {'target': str(self.mcp), 'servers': policies},
+        }), encoding='utf-8')
+        code, output = self.update(answers=['e', 'y', 'n'])
+        self.assertEqual(code, 0, output)
+        self.assertLess(output.index('Update MCP server one'), output.index('Update MCP server two'))
+        self.assertEqual(json.loads(self.mcp.read_text())['mcpServers'],
+                         {'one': {**custom, 'instructions': False}, 'two': self.servers['two']})
+        self.assertEqual(state.managed_stack_baseline(self.path)['mcpServers'], {**self.servers, 'one': desired})
+        code, output = self.update(answers=['a'])
+        self.assertEqual(code, 0, output)
+        self.assertNotIn('unresolved conflict', output)
+        self.assertNotIn('Update MCP server one', output)
+        self.assertEqual(state.managed_stack_baseline(self.path)['mcpServers'], policies)
+
     def test_guided_keep_survives_reconciliation_and_does_not_prompt_again(self):
         self.example.write_text(json.dumps(self.local), encoding='utf-8')
         self.local['packages'] = [{

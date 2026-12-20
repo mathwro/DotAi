@@ -355,6 +355,7 @@ class ConsistencyAndCachingTests(unittest.TestCase):
         ):
             pending = self.status()
             self.assertIn("2 curated recommendations", pending)
+            self.assertIn("unresolved conflicts: 1", pending)
             self.assertIn("local checkout", pending)
             self.assertIn("1 package", pending)
             self.assertIn(" update", pending)

@@ -150,7 +150,7 @@ class BaselineRecommendationTests(unittest.TestCase):
         example["ompExtensions"] = ["~/.pi/agent/extensions/rtk.ts"]
         self.write_manifests(local, example)
 
-        baseline, changes, conflicts = recommendations.recommended_stack_plan(local, self.path, enforce=False)
+        baseline, changes, conflicts, _ = recommendations.recommended_stack_plan(local, self.path, enforce=False)
         self.assertEqual(baseline["packages"], [curl_pkg])
         self.assertEqual(baseline["mcpServers"], {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"}})
         self.assertEqual(baseline["ompExtensions"], [])
@@ -164,11 +164,11 @@ class BaselineRecommendationTests(unittest.TestCase):
         )
         self.assertEqual(
             conflicts,
-            [("packages", "RTK"), ("packages", "Graphify")],
+            ["Recommended package RTK", "Recommended package Graphify"],
         )
 
         # With enforce=True, RTK and Graphify become update proposals, while custom items remain untouched
-        _, enforced_changes, enforced_conflicts = recommendations.recommended_stack_plan(local, self.path, enforce=True)
+        _, enforced_changes, enforced_conflicts, _ = recommendations.recommended_stack_plan(local, self.path, enforce=True)
         self.assertEqual(enforced_conflicts, [])
         self.assertEqual(
             [(c["section"], c["kind"], c["id"]) for c in enforced_changes],
@@ -443,14 +443,14 @@ class BaselineRecommendationTests(unittest.TestCase):
         command = ["--manifest", str(self.path), "recommendations", "apply"]
         with contextlib.redirect_stdout(io.StringIO()), mock.patch("builtins.input", side_effect=["e", "n", "n"]):
             self.assertEqual(cli.main(command), 0)
-        _, pending, _ = recommendations.recommended_stack_plan(local, self.path)
+        _, pending, _, _ = recommendations.recommended_stack_plan(local, self.path)
         self.assertEqual([(c["section"], c["kind"]) for c in pending],
                          [("packages", "remove"), ("ompExtensions", "remove")])
         with contextlib.redirect_stdout(io.StringIO()), mock.patch("builtins.input", side_effect=["e", "k", "keep"]):
             self.assertEqual(cli.main(command), 0)
         self.assertEqual(self.path.read_bytes(), original)
         self.assertEqual(list(self.root.glob("stack.json.bak.*")), [])
-        self.assertEqual(recommendations.recommended_stack_plan(local, self.path, enforce=True)[1:], ([], []))
+        self.assertEqual(recommendations.recommended_stack_plan(local, self.path, enforce=True)[1:], ([], [], []))
 
     def test_keep_package_and_accept_extension_removal_preserves_other_selections(self) -> None:
         personal = make_package("Personal")
@@ -466,7 +466,7 @@ class BaselineRecommendationTests(unittest.TestCase):
         saved = manifests.load_manifest(self.path)
         self.assertEqual(saved["packages"], [retired, personal])
         self.assertEqual(saved["ompExtensions"], ["~/personal.ts"])
-        self.assertEqual(recommendations.recommended_stack_plan(saved, self.path)[1:], ([], []))
+        self.assertEqual(recommendations.recommended_stack_plan(saved, self.path)[1:], ([], [], []))
         self.assertEqual(json.loads(next(self.root.glob("stack.json.bak.*")).read_bytes()), local)
 
     def test_accept_both_rtk_retirements_and_restore_from_backup(self) -> None:
@@ -487,7 +487,7 @@ class BaselineRecommendationTests(unittest.TestCase):
         restored = manifests.load_manifest(self.path)
         self.assertEqual(restored["packages"], local["packages"])
         self.assertEqual(restored["ompExtensions"], local["ompExtensions"])
-        self.assertEqual(recommendations.recommended_stack_plan(restored, self.path)[1:], ([], []))
+        self.assertEqual(recommendations.recommended_stack_plan(restored, self.path)[1:], ([], [], []))
 
     def test_cli_flag_validation_rejects_invalid_combinations_before_mutation(self) -> None:
         local = minimal_manifest(str(self.mcp_target))
@@ -541,6 +541,98 @@ class BaselineRecommendationTests(unittest.TestCase):
                 self.assertEqual(cli.main(["--manifest", str(self.path), *args]), 0)
                 for entry in ("GitHub CLI", "owner/new"):
                     self.assertEqual(entry in output.getvalue(), notice, output.getvalue())
+                self.assertEqual(self.path.read_bytes(), original)
+
+    def test_mcp_policy_adoption_preserves_private_headers_without_claiming_them(self) -> None:
+        old = {"type": "http", "url": "https://docs.example.com/mcp"}
+        custom = {**old, "headers": {"X-Api-Key": "${DOCS_API_KEY}"}}
+        desired = {**old, "instructions": False}
+        local = minimal_manifest(str(self.mcp_target))
+        example = minimal_manifest(str(self.mcp_target))
+        local["mcp"]["servers"]["docs"] = custom
+        example["mcp"]["servers"]["docs"] = desired
+        self.write_manifests(local, example)
+        state.save_managed_stack_baseline(self.path, {"packages": [], "mcpServers": {"docs": old}, "ompExtensions": []})
+        command = ["--manifest", str(self.path), "recommendations"]
+        original = self.path.read_bytes()
+        for args, answers in (([], []), (["apply"], ["n"])):
+            with mock.patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main([*command, *args]), 0)
+            self.assertIn("instructions=false", out.getvalue())
+            self.assertIn("Preserving personal fields on MCP server docs: headers", out.getvalue())
+            self.assertNotIn("DOCS_API_KEY", out.getvalue())
+            self.assertNotIn("[DRIFT]", out.getvalue())
+            self.assertEqual(self.path.read_bytes(), original)
+            self.assertEqual(state.managed_stack_baseline(self.path)["mcpServers"], {"docs": old})
+            self.assertFalse(list(self.root.glob("stack.json.bak.*")))
+
+        with mock.patch("builtins.input", side_effect=["e", "y"]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main([*command, "apply"]), 0)
+        self.assertEqual(manifests.load_manifest(self.path)["mcp"]["servers"]["docs"], {**custom, "instructions": False})
+        self.assertEqual(state.managed_stack_baseline(self.path)["mcpServers"], {"docs": desired})
+        self.assertEqual(next(self.root.glob("stack.json.bak.*")).read_bytes(), original)
+        with mock.patch("builtins.input", side_effect=[]), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main([*command, "apply"]), 0)
+        self.assertNotIn("[DRIFT]", out.getvalue())
+        self.assertIn("no pending changes", out.getvalue())
+        self.assertEqual(len(list(self.root.glob("stack.json.bak.*"))), 1)
+
+        with mock.patch("builtins.input", return_value="a"), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main([*command, "apply", "--enforce"]), 0)
+        self.assertIn("entire MCP entries", out.getvalue())
+        self.assertEqual(manifests.load_manifest(self.path)["mcp"]["servers"]["docs"], desired)
+
+    def test_mcp_conflicts_survive_adopting_independent_fields(self) -> None:
+        old = {"command": "docs", "timeout": 10, "enabled": True}
+        custom = {**old, "env": {"TOKEN": "${DOCS_TOKEN}"}, "instructions": True}
+        desired = {"command": "docs", "timeout": 30, "instructions": False}
+        local = minimal_manifest(str(self.mcp_target))
+        example = minimal_manifest(str(self.mcp_target))
+        local["mcp"]["servers"]["docs"] = custom
+        example["mcp"]["servers"]["docs"] = desired
+        self.write_manifests(local, example)
+        state.save_managed_stack_baseline(self.path, {"packages": [], "mcpServers": {"docs": old}, "ompExtensions": []})
+        command = ["--manifest", str(self.path), "recommendations"]
+        with mock.patch("builtins.input", return_value="a"), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main([*command, "apply"]), 0)
+        self.assertIn("docs (instructions): unresolved conflict", out.getvalue())
+        self.assertNotIn("DOCS_TOKEN", out.getvalue())
+        expected = {"command": "docs", "timeout": 30}
+        self.assertEqual(state.managed_stack_baseline(self.path)["mcpServers"]["docs"], expected)
+        self.assertEqual(manifests.load_manifest(self.path)["mcp"]["servers"]["docs"],
+                         {**expected, "env": custom["env"], "instructions": True})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(command), 0)
+        self.assertIn("unresolved conflict", out.getvalue())
+        self.assertNotIn("[OK] Recommended baseline", out.getvalue())
+        self.assertNotIn("Update MCP server", out.getvalue())
+
+    def test_mcp_field_merge_requires_known_unchanged_destination(self) -> None:
+        remote = {"url": "https://docs.example.com"}
+        other = {"url": "https://other.example.com"}
+        process = {"command": "runner", "args": ["docs"], "cwd": "one"}
+        for old, local_server, desired in (
+            (None, {**remote, "timeout": 10}, remote),
+            (remote, other, remote),
+            (remote, {**remote, "headers": {"X-Key": "${API_KEY}"}}, other),
+            (remote, {**remote, "timeout": 10}, {**remote, "type": "sse"}),
+            (process, {**process, "command": "custom"}, process),
+            (process, {**process, "args": ["other"]}, process),
+            (process, {**process, "cwd": "two"}, process),
+        ):
+            with self.subTest(old=old, local=local_server):
+                local = minimal_manifest(str(self.mcp_target))
+                example = minimal_manifest(str(self.mcp_target))
+                local["mcp"]["servers"]["docs"] = local_server
+                example["mcp"]["servers"]["docs"] = {**desired, "instructions": False}
+                self.write_manifests(local, example)
+                original = self.path.read_bytes()
+                state.save_managed_stack_baseline(self.path, {
+                    "packages": [], "mcpServers": {"docs": old} if old else {}, "ompExtensions": [],
+                })
+                with mock.patch("builtins.input", side_effect=[]), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(cli.main(["--manifest", str(self.path), "recommendations", "apply"]), 0)
+                self.assertIn("unresolved conflict", out.getvalue())
                 self.assertEqual(self.path.read_bytes(), original)
 
     def test_partial_guidance_migration_preserves_alias_and_recovers_after_install_failure(self) -> None:
@@ -708,7 +800,7 @@ class BaselineRecommendationTests(unittest.TestCase):
         example["ompExtensions"] = ["~/.pi/agent/extensions/rtk.ts"]
         self.write_manifests(local, example)
 
-        baseline, changes, conflicts = recommendations.recommended_stack_plan(local, self.path)
+        baseline, changes, conflicts, _ = recommendations.recommended_stack_plan(local, self.path)
         self.assertEqual(changes, [])
         self.assertEqual(conflicts, [])
         self.assertEqual(baseline["ompExtensions"], ["~/.pi/agent/extensions/rtk.ts"])
@@ -727,7 +819,7 @@ class BaselineRecommendationTests(unittest.TestCase):
 
         example["packages"] = [new_graphify]
         self.example_path.write_text(json.dumps(example, indent=2) + "\n", encoding="utf-8")
-        _, changes, conflicts = recommendations.recommended_stack_plan(manifests.load_manifest(self.path), self.path)
+        _, changes, conflicts, _ = recommendations.recommended_stack_plan(manifests.load_manifest(self.path), self.path)
         self.assertEqual(conflicts, [])
         self.assertEqual([(change["section"], change["id"], change["kind"]) for change in changes], [("packages", "Graphify", "update")])
 

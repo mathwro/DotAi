@@ -21,12 +21,18 @@ from . import terminal
 
 def _recommendation_summary(manifest: dict[str, Any], manifest_path: Path) -> tuple[bool, str]:
     try:
-        _, changes, _ = recommendations.recommended_stack_plan(manifest, manifest_path)
+        _, changes, conflicts, preserved = recommendations.recommended_stack_plan(manifest, manifest_path)
     except (OSError, runtime.DotAiError):
         return False, "Curated recommendations unavailable (local checkout)"
     count = len(changes)
-    label = "UPDATE" if count else "OK"
-    return bool(count), f"{terminal.badge(label)} {count} curated recommendation{'s' if count != 1 else ''} (local checkout)"
+    label = "UPDATE" if count else "DRIFT" if conflicts else "OK"
+    summary = f"{terminal.badge(label)} {count} curated recommendation{'s' if count != 1 else ''} available (local checkout)"
+    if preserved:
+        summary += f"; MCP servers with personal settings: {len(preserved)}"
+    if conflicts:
+        path = manifest_path if manifest_path != manifests.DEFAULT_MANIFEST else None
+        summary += f"; unresolved conflicts: {len(conflicts)} — see {terminal.command_hint(path, 'recommendations')}"
+    return bool(count), summary
 
 
 def _component_counts(manifest: dict[str, Any]) -> str:

@@ -145,7 +145,10 @@ def review_recommended_skills(
     for source in conflicts:
         terminal.say(f"{terminal.badge('DRIFT')} Recommended source {source}: local entry was modified; preserving it")
     if not changes:
-        terminal.say(f"{terminal.badge('OK')} Recommended skills: no changes available")
+        if conflicts:
+            terminal.say("No skill updates can be offered without replacing local choices.")
+        else:
+            terminal.say(f"{terminal.badge('OK')} Recommended skills: no changes available")
         return manifest, managed
 
     proposed, _ = apply_recommended_skill_changes(manifest, managed, changes)
@@ -247,9 +250,37 @@ def _plan_keyed_section(
     return accepted, changes, conflicts
 
 
+def _merge_mcp_fields(
+    before: dict[str, Any], current: dict[str, Any], desired: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], list[str], list[str]]:
+    """Return the proposal and its curated snapshot, keeping private fields out of state."""
+    missing = object()
+    fields = before.keys() | current.keys() | desired.keys()
+    local = {key for key in fields if current.get(key, missing) != before.get(key, missing)}
+    upstream = {key for key in fields if desired.get(key, missing) != before.get(key, missing)}
+    # Never carry credentials to another endpoint or apply policy to a different process.
+    identity = {"type", "url", "command", "args", "cwd"}
+    changed_identity = identity & (local | upstream)
+    if changed_identity:
+        return current, before, [], sorted(changed_identity)
+
+    merged = dict(current)
+    snapshot = dict(before)
+    conflicts = []
+    for key in sorted(upstream):
+        if key in local and current.get(key, missing) != desired.get(key, missing):
+            conflicts.append(key)
+        elif key in desired:
+            merged[key] = snapshot[key] = desired[key]
+        else:
+            merged.pop(key, None)
+            snapshot.pop(key, None)
+    return merged, snapshot, sorted(local - upstream), conflicts
+
+
 def recommended_stack_plan(
     manifest: dict[str, Any], manifest_path: Path, enforce: bool = False
-) -> tuple[dict[str, Any], list[dict[str, Any]], list[tuple[str, str]]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[str], list[str]]:
     example = manifests.load_manifest(manifests.EXAMPLE_MANIFEST)
     desired_packages = example["packages"]
     desired_servers = example["mcp"]["servers"]
@@ -296,12 +327,35 @@ def recommended_stack_plan(
     skill_conflicts = [("skills", source) for source in raw_skill_conflicts]
 
     accepted_mcp, mcp_changes, mcp_conflicts = _plan_keyed_section(
-        "mcpServers",
-        local_servers,
-        desired_servers,
-        managed_servers,
-        enforce,
+        "mcpServers", local_servers, desired_servers, managed_servers, enforce,
     )
+    conflicts = [_conflict_label(*item) for item in (*pkg_conflicts, *skill_conflicts)]
+    preserved = []
+    for section, name in mcp_conflicts:
+        label = _conflict_label(section, name)
+        if name not in managed_servers or name not in local_servers or name not in desired_servers:
+            conflicts.append(label)
+            continue
+        current = local_servers[name]
+        merged, snapshot, custom, blocked = _merge_mcp_fields(
+            managed_servers[name], current, desired_servers[name],
+        )
+        if custom:
+            preserved.append(f"MCP server {name}: {', '.join(custom)}")
+        if blocked:
+            conflicts.append(f"{label} ({', '.join(blocked)})")
+        if merged != current:
+            mcp_changes.append({
+                "section": section, "kind": "update", "id": name, "before": current,
+                "after": merged, "snapshot": snapshot,
+            })
+        else:
+            accepted_mcp[name] = snapshot
+
+    # Review existing servers in manifest order, then additions, just like the preview.
+    if len(mcp_changes) > 1:
+        order = {name: index for index, name in enumerate(local_servers)}
+        mcp_changes.sort(key=lambda change: order.get(change["id"], len(order)))
 
     accepted_extensions = list(managed_extensions)
     ext_changes: list[dict[str, Any]] = []
@@ -333,8 +387,8 @@ def recommended_stack_plan(
         "ompExtensions": accepted_extensions,
     }
     changes = [*pkg_changes, *skill_changes, *mcp_changes, *ext_changes]
-    conflicts = [*pkg_conflicts, *skill_conflicts, *mcp_conflicts, *ext_conflicts]
-    return baseline, changes, conflicts
+    conflicts.extend(_conflict_label(*item) for item in ext_conflicts)
+    return baseline, changes, conflicts, preserved
 
 
 def apply_recommended_stack_changes(
@@ -370,7 +424,7 @@ def apply_recommended_stack_changes(
                 accepted_mcp.pop(item_id, None)
             else:
                 updated["mcp"]["servers"][item_id] = after
-                accepted_mcp[item_id] = after
+                accepted_mcp[item_id] = change.get("snapshot", after)
         elif section == "ompExtensions":
             present = after is not None
             replace_extension(updated.setdefault("ompExtensions", []), item_id, present)
@@ -410,21 +464,27 @@ def _conflict_label(section: str, item_id: str) -> str:
     return f"Recommended OMP extension {item_id}"
 
 
+def _show_local_choices(conflicts: list[str], preserved: list[str]) -> None:
+    for detail in preserved:
+        terminal.say(f"Preserving personal fields on {detail}")
+    for label in conflicts:
+        terminal.say(f"{terminal.badge('DRIFT')} {label}: unresolved conflict; keeping local choice")
+    if conflicts:
+        terminal.say("Compare with stack.example.json. --enforce proposes whole replacements, not field merges.")
+
+
 def print_recommended_stack_notice(manifest: dict[str, Any], manifest_path: Path) -> None:
     if not manifests.EXAMPLE_MANIFEST.is_file():
         return
-    _, changes, conflicts = recommended_stack_plan(manifest, manifest_path)
+    _, changes, conflicts, preserved = recommended_stack_plan(manifest, manifest_path)
     if not changes and not conflicts:
         return
     if changes:
         terminal.say(terminal.heading("Available recommended baseline changes (not applied):"))
         for change in changes:
             terminal.say(f"  {change['kind'].capitalize()} {_change_label(change)}")
-    for section, item_id in conflicts:
-        terminal.say(f"{terminal.badge('DRIFT')} {_conflict_label(section, item_id)}: local entry differs; preserving it")
+    _show_local_choices(conflicts, preserved)
     terminal.say("Preview with 'dotai recommendations'; adopt with 'dotai recommendations apply'.")
-    if conflicts:
-        terminal.say("Add --enforce to explicitly adopt recommendations for locally differing entries.")
 
 
 def review_recommended_stack(
@@ -435,18 +495,22 @@ def review_recommended_stack(
     *,
     during_update: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-    baseline, changes, conflicts = recommended_stack_plan(manifest, manifest_path, enforce)
+    baseline, changes, conflicts, preserved = recommended_stack_plan(manifest, manifest_path, enforce)
     stack_only = {
         "packages": baseline["packages"],
         "mcpServers": baseline["mcpServers"],
         "ompExtensions": baseline["ompExtensions"],
     }
-    for section, item_id in conflicts:
-        terminal.say(f"{terminal.badge('DRIFT')} {_conflict_label(section, item_id)}: local entry differs; preserving it")
+    _show_local_choices(conflicts, preserved)
     if not changes:
-        terminal.say(f"{terminal.badge('OK')} Recommended baseline: no changes available")
+        if conflicts:
+            terminal.say("No changes to offer without resolving conflicts.")
+        else:
+            terminal.say(f"{terminal.badge('OK')} Recommended baseline: no pending changes")
         return manifest, baseline["skills"], stack_only
 
+    if enforce and any(c["section"] == "mcpServers" and c["kind"] == "update" for c in changes):
+        terminal.say("Enforcing replaces entire MCP entries, including personal headers and environment settings.")
     proposed, _ = apply_recommended_stack_changes(manifest, baseline, changes)
     kept = []
     runner.say(terminal.heading("Proposed recommended baseline changes:"))
