@@ -370,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
                 name: server for name, server in manifest["mcp"]["servers"].items() if name not in selected
             }
         manifest = scoped_manifest
-    if args.command == "apply":
+    if args.command == "apply" and "managedSections" not in manifest:
         releases.print_release_notice(
             persist_cache=not runner.dry_run,
             manifest_path=args.manifest if args.manifest != manifests.DEFAULT_MANIFEST else None,

@@ -333,6 +333,17 @@ class ScopedExecutionTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn("managedSections", err)
 
+    def test_only_full_manifest_apply_advertises_self_update(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"DOTAI_NO_UPDATE_CHECK": "0"}),
+            mock.patch.object(releases, "latest_release_version", return_value="999.0.0"),
+        ):
+            for manifest, expected in ((self.optional_rtk_recipe(), False), (self.manifest_data, True)):
+                self.write_manifests(manifest, self.manifest_data)
+                code, out, err = self.run_cli(["apply", "--only", "packages", "--dry-run"])
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual("999.0.0" in out, expected)
+
     def test_optional_recipe_preserves_managed_defaults_even_on_interactive_update(self) -> None:
         self.write_manifests(self.optional_rtk_recipe(), self.manifest_data)
         defaults = b"USER_SETTING=on\n" + BEGIN_ENV + b"DISABLE_TELEMETRY=1\nOTHER=on\n" + END_ENV
