@@ -57,6 +57,8 @@ The curated recipes install missing tools, but never retry a failed Scoop, Homeb
 
 Your first `apply` copies the curated stack to a private, Git-ignored `stack.json`. Local edits and personal additions are preserved by default. Accepted skill removals retire verified copies during review. See [release channels and update safeguards](docs/configuration.md#routine-maintenance) if you already have a `main` checkout.
 
+**Upgrading from v0.9.0?** [Review the stack migration](docs/configuration.md#upgrading-from-v090) before accepting removals. RTK is now optional, and the documentation tools and their replacement guidance are separate choices.
+
 ## Go further
 
 - [Customize your stack](docs/extending.md) — add or remove tools, skills, plugins and MCP servers.

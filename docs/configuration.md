@@ -124,6 +124,23 @@ DotAi passes `--no-telemetry` to Skills CLI installs and refreshes, including fo
 
 Assessments are advisory. Automatic confirmation does not block flagged installations, and normal output may hide warnings. A successful install is not a security verdict or proof the downloaded revision was assessed. Review the source and its executable helpers before trusting a new skill.
 
+## Upgrading from v0.9.0
+
+Updating DotAi does not replace `stack.json`. Some behavior changes even if you decline every recommendation:
+
+- Managed Skills CLI installs and refreshes opt out of usage telemetry. Downloads and eligible security assessments can still send repository and skill identifiers. Keep Modern Web Guidance’s separate runtime opt-out.
+- Skill operations now check for Node.js 22.20.0 or newer and working `npx`. Normal updates do not upgrade an existing dependency automatically.
+- Global MCP checks no longer count another tool’s home configuration, project-only entries or shadowed connections. Review newly missing servers before applying. DotAi does not import credentials from those files.
+
+For a staged migration, back up your manifest, OMP settings and any edited skill copies. Run `./dotai.py recommendations` first. Compare customized or untracked entries with `stack.example.json` yourself: no pending change does not mean every default matches. Avoid `--enforce` for a routine upgrade.
+
+1. Run `./dotai.py recommendations apply` and choose **each**. Review [both workflow skill sources](extending.md#development-workflow) together. Accepting retirements can remove verified skill copies immediately. Postpone the two MCP instruction changes until `documentation-research` is installed.
+2. Run `./dotai.py plan --only skills`, then `./dotai.py apply --only skills` and `./dotai.py status --only skills`. Resolve failures before continuing.
+3. Review recommendations again. Accept the Context7 and Microsoft Learn changes if you want their tools without provider instructions. Decide separately whether to [keep RTK or turn off rewriting](#optional-rtk). Removing declarations does not uninstall RTK or unregister its extension.
+4. Run `./dotai.py plan`, review the proposed commands, then run `./dotai.py apply`. Restart OMP, check `./dotai.py status` and repeat the plan. Investigate unexpected writes; postponed recommendations can still appear.
+
+To roll back, restore the selections from **before the first review**, preserving later personal edits. Preview again, then refresh restored skills with `./dotai.py apply --only skills --update-skills`. This retrieves current upstream content. Restore saved copies separately for exact versions. Omitting `instructions` leaves existing provider settings alone; restore previous values explicitly or use the saved MCP configuration. Review leftover skills, extensions and binaries separately.
+
 ## Optional RTK
 
 New stacks rely on OMP's native shell output handling. RTK can shorten verbose output, but automatic rewriting adds overhead and may omit details such as diff lines or passing test names. RTK can also keep local command history and recall data.
