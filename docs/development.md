@@ -2,6 +2,8 @@
 
 The runtime uses only the Python standard library and supports Python 3.10 or newer.
 
+[RTK](configuration.md#optional-rtk) is optional. If it isn't installed, omit the leading `rtk` from command examples: `rtk python3 dotai.py --manifest stack.example.json validate` becomes `python3 dotai.py --manifest stack.example.json validate`.
+
 ## Repository layout
 
 ```text

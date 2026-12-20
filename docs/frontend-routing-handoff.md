@@ -24,14 +24,22 @@ Record DotAi and Skills revisions, OMP version, specialist sources/revisions, mo
 
 Compare the current advertised trio against the same three hidden behind the prototype router. Use the same model, fixture and permissions, fresh conversations and identical unhinted prompts. Inspect the actual catalog and tool traces. Check that the router can read a hidden skill and its references without a user slash command. If the harness cannot do this reliably, stop rollout and report the limitation; explicit invocation is the fallback, not proof of routing.
 
+Keep the [documentation provider setup](configuration.md#mcp-server-instructions) identical in both configurations: `documentation-research` advertised, Context7 and Microsoft Learn tools available, server instructions off. Record any higher-priority lookup rules that constrain the comparison.
+
 ### 1B. Exercise real requests
 
-| Example request | Expected frontend path |
+Use the expected paths to score the prototype, not as hints in the prompts. For the unavailable-specialist case, remove access in the fixture and repeat the same browser question.
+
+| Example request | Expected prototype path |
 |---|---|
 | Fix a database timeout in a backend handler | No router or frontend specialist |
 | Change this button color to an existing token | No specialist or web CLI; router may triage |
 | Fix a label alignment using our existing layout | No specialist |
-| Choose a browser-native dialog with appropriate fallbacks | `modern-web-guidance` before implementation |
+| Check browser support for a native dialog and choose fallbacks | Router → `modern-web-guidance` before implementation; reuse the result rather than querying Context7 for the same fact |
+| Verify an unfamiliar React API for the project's version | `documentation-research` → Context7 for the unresolved framework question; no browser lookup |
+| Verify an unfamiliar React API and browser support for a native dialog | Context7 for React, `modern-web-guidance` via the router for browser support; no duplicate research |
+| Explain a dialog convention fully documented in the repository | Answer from the local guide without a remote lookup |
+| Repeat the dialog question without access to `modern-web-guidance` | Use permitted official documentation or state the gap; no repeated handoff between research and routing |
 | Modernize legacy browser APIs in this component | `modern-web-guidance` |
 | Improve tooltip timing and interruptibility | `emil-design-eng` |
 | Audit keyboard access and focus order in this form | `web-design-guidelines` |
@@ -40,7 +48,9 @@ Compare the current advertised trio against the same three hidden behind the pro
 
 Repeat representative positive, negative and ambiguous prompts with paraphrases. Test a follow-up in the same conversation for unwanted carryover. Check a delegated task with and without specialist access, a missing specialist, a disabled reader and denied execution. Respect explicit user choices, report unavailable capabilities and proceed with safe existing tools where possible. Do not silently install missing skills or claim a check ran when it did not.
 
-For each case record expected versus observed reads, subsequent commands, permission prompts, task outcome and failures. Compare catalog estimates separately from activated content and tool output; use OMP's `/context` where available. Do not infer token savings from file sizes. Verify actual UI outcomes in an isolated browser where implementation is exercised. Only use approved model access, network and executable dependencies; report blocked cases as untested. A synthetic trace or a model saying it routed correctly is not runtime evidence.
+For each case trace actual skill reads, CLI commands and remote tool calls in order. Record which question each lookup answered, permission prompts, outcome and failures. Count duplicate lookups and routing loops as failures even if the answer is correct. A synthetic trace or a model saying it routed correctly is not runtime evidence.
+
+Compare catalog estimates separately from activated content and tool output; use OMP's `/context` where available. Do not infer token savings from file sizes. Verify actual UI outcomes in an isolated browser where implementation is exercised. Only use approved model access, network and executable dependencies; report blocked cases as untested.
 
 ### 1C. Test visibility management and reversibility
 

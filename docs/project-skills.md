@@ -6,7 +6,9 @@ Optional recommendations for a specific project, not additions to DotAi's global
 
 Run the commands below **from the root of the project that needs the skill**, not from the DotAi checkout. Check the [Skills CLI prerequisites](configuration.md#skills-cli-prerequisites) first. These direct commands bypass DotAi, so the examples explicitly [disable installer usage telemetry](configuration.md#installer-privacy-and-security-assessments). Downloads and security assessments can still send public identifiers.
 
-These commands use the [Skills CLI](https://github.com/vercel-labs/skills), select one exact skill, and target `universal`. Without `--global`, the skill is copied into that project's `.agents/skills/<name>/`, which OMP discovers. `--copy` retains the full skill directory, including supporting references and scripts. Review installer prompts and existing same-named skills before accepting a replacement; do not substitute `--all`, wildcard selections, or `--global`.
+Each [Skills CLI](https://github.com/vercel-labs/skills) command selects one skill. `--project` overrides a configured global default; omitting `--global` alone does not. With `--agent universal --copy`, OMP discovers the full skill directory, including references and scripts, in the project's `.agents/skills/<name>/`.
+
+Check the destination and any same-named skill before confirming. Avoid `--all`, wildcards and `--global`. **Decline the separate `find-skills` offer** if it appears: accepting it installs that skill globally even after a project-only install.
 
 Project scope limits availability, not activation cost or permissions. Large playbooks, retrieved context, screenshots, and executable helpers still have a cost when used. Inspect the current upstream instructions and supporting files before installation or updates; the recommendations below are based on source review, not measured design-quality improvements or a security certification.
 
@@ -30,7 +32,7 @@ Restart OMP after installation, then use `/skill:<name> <task>`. Installation do
 **What it adds:** brief-based art direction, visual consistency rules, reference vocabulary, and an audit-first redesign process. Narrowing to one skill avoids the repository's other styles and image-generation skills.
 
 ```sh
-npx skills@latest add Leonxlnx/taste-skill --skill design-taste-frontend --agent universal --copy --no-telemetry
+npx skills@latest add Leonxlnx/taste-skill --project --skill design-taste-frontend --agent universal --copy --no-telemetry
 ```
 
 Invoke `/skill:design-taste-frontend` with the target, audience, brand constraints, and whether existing identity must be preserved.
@@ -48,7 +50,7 @@ Sources: [repository and install names](https://github.com/Leonxlnx/taste-skill)
 Install the generated universal skill through the Skills CLI, rather than Impeccable's native installer:
 
 ```sh
-npx skills@latest add https://github.com/pbakaus/impeccable/tree/main/.agents/skills/impeccable --skill impeccable --agent universal --copy --no-telemetry
+npx skills@latest add https://github.com/pbakaus/impeccable/tree/main/.agents/skills/impeccable --project --skill impeccable --agent universal --copy --no-telemetry
 ```
 
 This copies the skill, references, and launchers without installing Impeccable's provider-native hook manifests. It is not a Markdown-only runtime: normal activation runs a native engine, bundled or downloaded on first use, and its cache can live in `~/.impeccable/` even though the skill is project-local. Approve that executable dependency separately before running helpers. The skill has a disclosed direct-context fallback when its launcher is refused or unavailable; advanced helpers are not available through that fallback.
@@ -76,7 +78,7 @@ Sources: [actual universal skill](https://github.com/pbakaus/impeccable/blob/mai
 **What it adds:** art direction for logo concepts, palette, typography, and digital/physical identity applications. The deliverable is an image board, not coded components or an accessible application.
 
 ```sh
-npx skills@latest add Leonxlnx/taste-skill --skill brandkit --agent universal --copy --no-telemetry
+npx skills@latest add Leonxlnx/taste-skill --project --skill brandkit --agent universal --copy --no-telemetry
 ```
 
 Invoke `/skill:brandkit` with the brand brief and available image-generation tool. This recommendation refers specifically to Brandkit in the Taste repository, not similarly named products.
@@ -94,7 +96,7 @@ Sources: [repository's image-generation category](https://github.com/Leonxlnx/ta
 Install only the skill:
 
 ```sh
-npx skills@latest add microsoft/playwright-cli --skill playwright-cli --agent universal --copy --no-telemetry
+npx skills@latest add microsoft/playwright-cli --project --skill playwright-cli --agent universal --copy --no-telemetry
 ```
 
 The skill alone does not install its executable. If the project does not already provide a compatible CLI, an npm project can add it locally:

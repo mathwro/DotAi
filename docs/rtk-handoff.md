@@ -13,7 +13,7 @@ Use the same OMP Bash tool path for each arm. Reproduce DotAi's Pi extension rec
 | A | Off | Off | Unfiltered reference; record remaining tool truncation separately |
 | B | On | Off | Native baseline |
 | C | Off | On | RTK contribution alone |
-| D | On | On | Current combined setup |
+| D | On | On | Opt-in combined setup |
 
 Capture raw stdout, stderr and exit status independently for ground truth. Use a known rewrite-eligible command and an untouched control. Record whether each filter actually ran; two enabled mechanisms do not imply double compression.
 

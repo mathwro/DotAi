@@ -18,7 +18,7 @@ Start with sections 1–2 for compatibility issues. Sections 3–9 explain what 
 - [ ] **Graphify:** decide whether to offer it with uv as an opt-in. Preserve uv for independent Python use and avoid retiring it underneath retained Graphify installations.
 - [ ] **Web guidance:** choose global or frontend-only use. Preserve the telemetry opt-out in the environment that actually runs the helper.
 - [ ] **Documentation servers:** decide separately on Microsoft Learn availability and Context7 instruction injection. Verify existing native entries as well as new ones.
-- [ ] **Installer privacy:** weigh anonymous reporting against the loss of upstream security assessments when opting out.
+- [ ] **Installer privacy:** weigh anonymous reporting against the loss of upstream security assessments when opting out. [See the correction on opt-out methods.](#skills-installation-itself-has-a-privacy-boundary)
 - [ ] **Rollout:** review new installation, unchanged personal manifest, locally customized manifest, declined cleanup and restoration paths before publishing any change.
 
 ## Contents
@@ -698,6 +698,8 @@ DotAi currently passes Modern Web Guidance's environment declaration to that sou
 
 This is a distinct policy question from Google's search-query telemetry. Disabling Skills CLI telemetry also disables its ordinary security-assessment requests.
 
+> **Correction to the original audit:** In the same Skills CLI 1.11.0 revision, [`--no-telemetry`](https://github.com/vercel-labs/skills/blob/5a6667828c196eb777dd1dc55189464b6f08a333/src/config/cli.ts#L35-L59) disables usage reporting without disabling ordinary assessments. The [environment opt-outs](https://github.com/vercel-labs/skills/blob/5a6667828c196eb777dd1dc55189464b6f08a333/src/security/audit.ts#L116-L130) `DISABLE_TELEMETRY=1` and `DO_NOT_TRACK=1` suppress both. See the [adopted installer policy](configuration.md#installer-privacy-and-security-assessments).
+
 **Recommendation:** make the tradeoff explicit to the maintainer. I would not silently disable the assessment functionality or claim the existing setup is telemetry-free.
 
 ### Source integrity and refresh
@@ -849,6 +851,6 @@ I would resolve these in order:
 4. **Is the target user an everyday generalist or predominantly a frontend developer?** This determines whether Modern Web Guidance's mandatory lookup cost is worthwhile globally.
 5. **Should Context7 supply documentation tools or also dictate when the agent must consult them?** My preference is tools without mandatory remote instructions.
 6. **Should optional capabilities remain documented recipes, or should DotAi eventually offer selectable bundles?** I would start with documented recipes and native manual-skill selection rather than introduce another configuration abstraction.
-7. **What is the desired installation telemetry policy?** In particular, should Skills CLI anonymous reporting remain enabled to retain its ordinary security assessments?
+7. **What is the desired installation telemetry policy?** In particular, should Skills CLI anonymous reporting remain enabled to retain its ordinary security assessments? [Correction: reporting is not required for assessments.](#skills-installation-itself-has-a-privacy-boundary)
 
 My strongest recommendation is to separate the three compatibility corrections from the more subjective curation decisions. The former protect capabilities the stack already promises; the latter determine what kind of development environment you want DotAi to deliver.

@@ -73,7 +73,7 @@ The skill-curation review previously treated this repository's simplification ru
 - Windows package operations must use Scoop. Do not introduce Winget commands.
 - Installation, update, and synchronization must remain safe to rerun. After manifest initialization, dry runs must not modify files or machine state.
 - Do not commit generated Python caches, local state, credentials, MCP secrets, or machine-specific configuration.
-- Prefix shell commands with `rtk`.
+- Prefer the `rtk` prefix when available. Otherwise run the underlying command directly.
 
 ## Verification
 
