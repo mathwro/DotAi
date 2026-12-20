@@ -71,10 +71,10 @@ When `skills.enableSkillCommands` is enabled, OMP provides `/skill:<name>` for d
 For example:
 
 ```text
-/skill:commit-and-document Only finalize the routing changes; leave unrelated edits untouched.
+/skill:finalize-branch Prepare only the routing changes for release; leave unrelated edits untouched.
 ```
 
-Keep `commit-and-document` as the authoritative skill if it should remain reusable and discoverable. Its workflow can inspect scope, audit documentation, validate changes, stage intended paths, and commit only after an explicit user request. A dirty worktree alone is not consent to run it.
+Ask “Is this branch ready to release?” for a read-only assessment. Asking `finalize-branch` to prepare it also calls for correcting in-scope issues, updating relevant documentation and committing verified work unless prohibited. Neither request authorizes publication. See the [development workflow](extending.md#development-workflow) for migration from `commit-and-document`.
 
 Do not duplicate the procedure into a separate command merely to obtain slash invocation. The native skill command already provides it. Natural-language requests can also lead the assistant to load the skill, but explicit slash invocation loads the body directly.
 
@@ -103,7 +103,7 @@ Before creating a command, check whether `/skill:<name>` already covers the acti
 | A documentation specialist owning source-grounded documentation assignments | Documentation Writer agent | Distinct responsibility, not just a one-time formatting step |
 | Reuse the same source-validation method across agents | Documentation-audit skill | One method shared by multiple roles |
 | Turn this conversation's confirmed resolution into a runbook | Existing skill invocation or a thin `/document-findings` command | Reuses the evidence already gathered without requiring a new worker |
-| Safely finalize the completed repository work | `/skill:commit-and-document` | Explicitly starts the existing workflow without duplicating it |
+| Prepare the completed repository work for merge | `/skill:finalize-branch Prepare this branch for merge.` | Requests preparation rather than a read-only assessment |
 
 These agent and command names illustrate a possible setup; this guide does not install or register them. A Copilot `.github/agents/*.agent.md` file is not automatically an OMP-native task-agent definition. Translate tool names and supported frontmatter rather than copying VS Code-specific handoffs unchanged.
 
