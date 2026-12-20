@@ -114,6 +114,35 @@ def configured_omp_values(runner: runtime.Runner, keys: Iterable[str]) -> dict[s
     return {key: configured_omp_value(runner, key) for key in keys}
 
 
+def hide_secrets_status(manifest: dict[str, Any], runner: runtime.Runner) -> tuple[str, str] | None:
+    requested = None
+    for package in manifest["packages"]:
+        for step in runtime.selected(package.get("configure", []), runner.platform):
+            if not isinstance(step, list) or len(step) < 5 or step[1] != "config":
+                continue
+            if step[0].replace("\\", "/").rsplit("/", 1)[-1].lower() not in ("omp", "omp.exe", "omp.cmd", "omp.ps1"):
+                continue
+            args = [arg for arg in step[2:] if arg != "--json"]
+            if len(args) == 3 and args[:2] == ["set", "secrets.enabled"]:
+                requested = args[2].strip()
+    if requested is None:
+        return None
+    if requested.startswith('"'):
+        try:
+            requested = json.loads(requested)
+        except json.JSONDecodeError:
+            return "DRIFT", "invalid secrets.enabled mode; use on, auto or off"
+    modes = ("on", "auto", "off")
+    if requested not in modes:
+        return "DRIFT", "unsupported recipe; review recommendations or use on, auto or off"
+    effective = configured_omp_value(runner, "secrets.enabled")
+    if effective not in modes:
+        return "FAIL", "cannot verify secrets.enabled; check OMP 19.4.2 or newer is available"
+    if effective != requested:
+        return "DRIFT", f"expected {requested}, effective {effective}; check overrides or apply the recipe"
+    return "OK", f"effective mode: {effective}"
+
+
 def configured_omp_extensions(runner: runtime.Runner) -> list[str] | None:
     value = configured_omp_value(runner, "extensions")
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):

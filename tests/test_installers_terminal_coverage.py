@@ -313,7 +313,7 @@ class InstallerShellTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = RtkShellFixture(Path(directory))
             state = fixture.root / "omp-state.json"
-            state.write_text(json.dumps({"version": "1.0.0", "custom": "keep", "secrets.enabled": False}))
+            state.write_text(json.dumps({"version": "19.4.1", "custom": "keep", "secrets.enabled": False}))
             fixture.script("omp", """import json, os, sys
 from pathlib import Path
 path = Path(os.environ['FIXTURE_ROOT'], 'omp-state.json')
@@ -322,10 +322,10 @@ args = sys.argv[1:]
 if args == ['--version']:
     print('omp ' + state['version'])
 elif args == ['update']:
-    state['version'] = '1.1.0'
+    state['version'] = '19.4.2'
     path.write_text(json.dumps(state))
-elif args == ['config', 'set', 'secrets.enabled', 'true']:
-    state['secrets.enabled'] = True
+elif args == ['config', 'set', 'secrets.enabled', 'on'] and state['version'] == '19.4.2':
+    state['secrets.enabled'] = 'on'
     path.write_text(json.dumps(state))
 else:
     sys.exit(2)
@@ -335,7 +335,7 @@ else:
             with contextlib.redirect_stdout(io.StringIO()):
                 packages.reconcile_packages({"packages": [example_package("Oh My Pi")]}, runner, "update")
             self.assertEqual(runner.failures, [])
-            self.assertEqual(json.loads(state.read_text()), {"version": "1.1.0", "custom": "keep", "secrets.enabled": True})
+            self.assertEqual(json.loads(state.read_text()), {"version": "19.4.2", "custom": "keep", "secrets.enabled": "on"})
             self.assertFalse((fixture.root / "downloaded-target").exists())
 
 

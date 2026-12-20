@@ -403,6 +403,34 @@ class BaselineRecommendationTests(unittest.TestCase):
             },
         )
 
+    def test_legacy_omp_adoption_upgrades_recipe_without_taking_over_custom_settings(self) -> None:
+        baseline = json.loads((ROOT / "stack.example.json").read_text(encoding="utf-8"))
+        current = next(pkg for pkg in baseline["packages"] if pkg["name"] == "Oh My Pi")
+        legacy = {key: value for key, value in current.items() if key != "minimumVersion"}
+        legacy["configure"] = {"default": [["omp", "config", "set", "secrets.enabled", "true"]]}
+        local = {**minimal_manifest(), "packages": [legacy]}
+        example = {**minimal_manifest(), "packages": [current]}
+        example["mcp"]["servers"]["docs"] = {"url": "https://docs.example.com/mcp", "instructions": False}
+        self.write_manifests(local, example)
+        state.record_initialized_baseline(self.path)
+        command = ["--manifest", str(self.path), "recommendations", "apply"]
+        with mock.patch("builtins.input", side_effect=["e", "y", "n"]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(command), 0)
+        saved = manifests.load_manifest(self.path)
+        self.assertEqual(saved["packages"], [current])
+        self.assertEqual(saved["mcp"]["servers"], {})
+        self.assertEqual(state.managed_stack_baseline(self.path)["packages"], [current])
+        self.assertEqual(json.loads(next(self.root.glob("stack.json.bak.*")).read_bytes()), local)
+
+        self.write_manifests(local, example)
+        state.record_initialized_baseline(self.path)
+        legacy["configure"]["default"][0][-1] = "off"
+        self.write_manifests(local, example)
+        with mock.patch("builtins.input", return_value="a"), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(command), 0)
+        self.assertIn("[DRIFT]", out.getvalue())
+        self.assertEqual(manifests.load_manifest(self.path)["packages"], [legacy])
+
     def test_retired_rtk_can_be_postponed_then_kept_without_rewriting_manifest(self) -> None:
         recipe = json.loads((ROOT / "stack.rtk.json").read_text(encoding="utf-8"))
         example = minimal_manifest()

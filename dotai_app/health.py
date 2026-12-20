@@ -254,6 +254,11 @@ def _backup_files_for(target: Path) -> set[Path]:
 
 def doctor(manifest: dict[str, Any], runner: runtime.Runner, manifest_path: Path | None = None) -> bool:
     healthy = print_status(manifest, runner, manifest_path=manifest_path, maintenance=False)
+    privacy = omp_config.hide_secrets_status(manifest, runner)
+    if privacy is not None:
+        label, detail = privacy
+        healthy &= label == "OK"
+        runner.say(f"{terminal.heading('OMP privacy:')}\n  {terminal.badge(label)} Hide Secrets. {detail}")
     target, _ = mcp_config.desired_mcp(manifest)
     writable = writable_parent(target)
     healthy &= writable
