@@ -1,0 +1,1 @@
+Read and follow docs/lsp-handoff.md. Conduct all four phases of the isolated OMP language server investigation. Report measured results, platform gaps, recommended DotAi and project setup, and a working LSP preflight for the Graphify comparison. Stop for discussion before changing the production stack or personal configuration.

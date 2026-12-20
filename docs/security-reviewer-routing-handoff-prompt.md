@@ -1,0 +1,1 @@
+Read and follow docs/security-reviewer-routing-handoff.md. Compare inherited routing with an isolated @slow override for OMP's security-reviewer on benign synthetic fixtures. Report actual model resolution, quality, latency, cost, limitations and any gaps in the existing reviewer monitor. Stop for discussion before changing any production routing or agent definitions.

@@ -1,0 +1,1 @@
+Read and follow docs/security-monitoring-handoff.md. Reassess whether supported security assessments can identify the exact revisions of DotAi's curated public skills. Distinguish installer usage telemetry from assessment requests. Report evidence, gaps and a go/no-go recommendation. Stop before changing telemetry, CI or the production stack.

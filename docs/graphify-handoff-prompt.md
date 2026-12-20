@@ -1,0 +1,1 @@
+Read and follow docs/graphify-handoff.md. Verify LSP navigation on each fixture before scoring native OMP, Graphify and a prototype architecture skill in isolation. Report measured results, limitations and separate recommendations for Graphify and uv. Stop for discussion before changing the production stack.

@@ -44,7 +44,7 @@ The Python entry point, manifests, and schema stay at the repository root becaus
 
 Keep dependencies directed: CLI dispatch and orchestration call the domain modules; domain modules use manifest, runtime, and terminal helpers without importing the CLI or orchestration. Use explicit module imports rather than a package-wide re-export facade. Tests import and patch the module that owns a behavior, so the same patch applies to its callers.
 
-The current user-facing contracts live in [Configuration](configuration.md) and [Extending the stack](extending.md). Dated files under `docs/superpowers/specs/` are historical design records, not current defaults or active instructions. Completed implementation plans have been removed; their history remains in Git.
+The current user-facing contracts live in [Configuration](configuration.md) and [Extending the stack](extending.md). For the rationale behind the curated defaults and prompts for outstanding investigations, see the [curated stack implementation plan](curated-stack-implementation-plan.md). The [v0.9.0 audit](curated-stack-audit-09549f4.md) and dated files under `docs/superpowers/specs/` are historical records, not current defaults or active instructions.
 
 ## Command output conventions
 

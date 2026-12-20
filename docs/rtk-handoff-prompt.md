@@ -1,0 +1,1 @@
+Read and follow docs/rtk-handoff.md. Repeat the isolated four-way comparison of native OMP shell minimization and RTK. Report measured information retention, recovery, cost and reliability. Does the evidence justify changing the current opt-in policy for the CLI or automatic rewriting? Stop for discussion before production changes.

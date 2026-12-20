@@ -1,0 +1,1 @@
+Read and follow docs/frontend-routing-handoff.md. Verify selective routing and reversible skill visibility in an isolated prototype, then review additional frontend specialists separately. Present both sets of findings and recommendations for discussion. Stop before changing either repository's defaults or personal configuration.
