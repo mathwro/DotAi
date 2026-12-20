@@ -14,6 +14,7 @@ stack.rtk.json       Optional RTK package and Pi extension, separate from the ba
 stack.json           Ignored, user-owned stack configuration
 stack.schema.json    JSON Schema for stack manifests
 routing-recommendations.json  Tracked provider/model routing recommendations
+lsp-recommendations.json      Language choices, server definitions and package recipes
 scripts/             Maintainer verification utilities (not part of the installed runtime)
 installers/          Installation recipes and public trust material used by the baseline
 docs/                User and contributor documentation
@@ -35,6 +36,10 @@ The Python entry point, manifests, and schema stay at the repository root becaus
 | `manifest.py` | Manifest validation, initialization, backups, and safe JSON writes |
 | `integrations.py` | Parse, persist, remove, and scope declared integrations (`add`, `remove`, `--only`, `--target`) |
 | `packages.py` | Package presence, minimum versions, and install/update decisions |
+| `lsp_catalog.py` | Language and server selection validation, shared package recipes |
+| `lsp.py` | Language-server selection, prerequisites, package reconciliation and reporting |
+| `lsp_config.py` | Non-destructive OMP user server overrides and configuration health |
+| `lsp_project.py` | Project suggestions, readiness and explicit navigation tests |
 | `skills.py` | Agent-scoped installation, ownership checks, health, retirement, and legacy migration |
 | `recommendations.py` | Plan, review, and apply recommended skill and baseline stack changes |
 | `state.py` | Reconciliation history and baseline recommendation ownership persistence |

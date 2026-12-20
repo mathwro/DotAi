@@ -8,6 +8,7 @@ import os
 import sys
 from . import health
 from . import integrations
+from . import lsp
 from . import manifest as manifests
 from . import recommendations as skill_recommendations
 from . import reconcile as reconciliation
@@ -109,6 +110,27 @@ def build_parser() -> argparse.ArgumentParser:
             "--target", dest="targets", action="append", metavar="IDENTIFIER",
             help="Restrict execution to matching declared components; repeatable",
         )
+    language = register("Customize your stack", "lsp", "Select language servers and check project navigation")
+    commands = language.add_subparsers(dest="action", required=True)
+    commands.add_parser("list", help="Show recommended, selected and detected servers")
+    commands.add_parser("suggest", help="Suggest servers from files under the current directory")
+    for action, description in (
+        ("install", "Save selections and install missing servers"),
+        ("remove", "Stop managing selections without uninstalling tools or deleting settings"),
+    ):
+        command = commands.add_parser(action, help=description)
+        command.add_argument("languages", nargs="+", metavar="LANGUAGE", type=str.lower)
+        command.add_argument("--dry-run", action="store_true")
+        if action == "install":
+            command.add_argument("--server", help="Choose a specific server for one language")
+    check = commands.add_parser("check", help="Inspect project readiness without starting servers")
+    check.add_argument("file", type=Path, nargs="?")
+    test = commands.add_parser("test", help="Start a server in a trusted project and verify known locations")
+    test.add_argument("file", type=Path)
+    test.add_argument("--line", type=int, required=True)
+    test.add_argument("--symbol", required=True)
+    for location in ("definition", "reference"):
+        test.add_argument(f"--{location}", metavar="FILE:LINE", required=True)
     configure = register("Customize your stack", "configure", "Set up optional OMP routing after sign-in")
     configure_sub = configure.add_subparsers(dest="configure_target", required=True)
     configure_routing = configure_sub.add_parser("omp-routing", help="Configure OMP multi-provider model routing")
@@ -242,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
     planning = args.command == "plan"
     mode = args.operation if planning else args.command
     preview = planning or (args.command == "recommendations" and not args.action)
+    if args.command == "lsp":
+        preview = args.action in ("list", "suggest", "check") or getattr(args, "dry_run", False)
     if args.platform:
         os.environ["DOTAI_PLATFORM"] = args.platform
     if args.command == "version":
@@ -266,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         source = args.manifest
-        if preview:
+        if preview or (args.command == "lsp" and args.action == "test"):
             if not source.exists() and source.resolve() == manifests.DEFAULT_MANIFEST.resolve():
                 source = manifests.EXAMPLE_MANIFEST
                 terminal.say(f"Using {source.name} without creating {args.manifest}.")
@@ -288,6 +312,14 @@ def main(argv: list[str] | None = None) -> int:
             terminal.say(f"{terminal.styled('dotai:', 'red', 'bold')} {exc}", file=sys.stderr)
             return 2
     runner = runtime.Runner(platform_name, preview or getattr(args, "dry_run", False), args.verbose, planning=planning)
+    if args.manifest != manifests.DEFAULT_MANIFEST:
+        runner.manifest_path = args.manifest
+    if args.command == "lsp":
+        try:
+            return lsp.command(args, manifest, runner)
+        except (OSError, runtime.DotAiError) as exc:
+            runner.say(f"{terminal.badge('FAIL')} {exc}")
+            return 2
     is_scoped = bool(only_sections or targets) or (
         mode in integrations.COMMAND_SECTIONS and "managedSections" in manifest
     )
@@ -301,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
             if restarted is not None:
                 return restarted
             if self_update.published_checkout(releases.VERSION):
+                lsp.recommendations(manifest.get("lsp", {}), runner)
                 manifest, _, _ = skill_recommendations.review_recommended_stack(
                     manifest, args.manifest, runner, during_update=True
                 )
@@ -316,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if args.command == "recommendations":
         try:
+            if not args.only:
+                lsp.recommendations(manifest.get("lsp", {}), runner)
             if args.only == "skills":
                 updated, _ = skill_recommendations.review_recommended_skills(manifest, args.manifest, runner, args.enforce)
             else:

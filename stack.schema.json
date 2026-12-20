@@ -12,7 +12,7 @@
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
-      "items": {"enum": ["packages", "extensions", "skills", "plugins", "mcp"]}
+      "items": {"enum": ["packages", "extensions", "skills", "plugins", "mcp", "lsp"]}
     },
     "packages": {
       "type": "array",
@@ -51,6 +51,31 @@
       "items": {"type": "string", "minLength": 1},
       "uniqueItems": true,
       "default": []
+    },
+    "lsp": {
+      "description": "Map each managed language to a supported language server ID from the DotAi catalog.",
+      "type": "object",
+      "properties": {
+        "python": {"enum": ["ty", "pyright"]},
+        "typescript": {"enum": ["typescript-native", "typescript-language-server"]},
+        "javascript": {"enum": ["typescript-native", "typescript-language-server"]},
+        "html": {"const": "vscode-html-language-server"},
+        "css": {"const": "vscode-css-language-server"},
+        "json": {"const": "vscode-json-language-server"},
+        "yaml": {"const": "yamlls"},
+        "bash": {"const": "bashls"},
+        "markdown": {"const": "marksman"},
+        "go": {"const": "gopls"},
+        "rust": {"const": "rust-analyzer"},
+        "c": {"const": "clangd"},
+        "cpp": {"const": "clangd"},
+        "csharp": {"enum": ["csharp-ls", "omnisharp"]},
+        "java": {"const": "jdtls"},
+        "terraform": {"const": "terraformls"},
+        "dockerfile": {"const": "dockerls"}
+      },
+      "additionalProperties": false,
+      "default": {}
     },
     "ompRouting": {
       "oneOf": [

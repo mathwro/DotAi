@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 import os
 import re
+from . import lsp
 from . import manifest as manifests
 from . import mcp as mcp_config
 from . import omp as omp_config
@@ -48,6 +49,8 @@ def _component_counts(manifest: dict[str, Any]) -> str:
         count(len(manifest["mcp"]["servers"]), "MCP server"),
         count(len(manifest.get("ompExtensions", [])), "extension"),
     ]
+    if manifest.get("lsp"):
+        counts.append(count(len(set(manifest["lsp"].values())), "language server"))
     for section, label in (("marketplaces", "marketplace"), ("plugins", "plugin")):
         if manifest[section]:
             counts.append(count(len(manifest[section]), label))
@@ -180,6 +183,17 @@ def print_status(
         runner.say(f"{terminal.heading('MCP:')}\n  {terminal.badge(label)} {detail}")
         if not mcp_ok:
             runner.say(f"    Check configuration: {terminal.command_hint(path, 'plan', 'mcp')}")
+    selections = manifest.get("lsp", {})
+    if (sections is None and selections) or (sections is not None and "lsp" in sections):
+        runner.say(terminal.heading("Language servers (LSP):"))
+        if selections:
+            try:
+                healthy &= lsp.health(selections, runner) == 0
+            except (OSError, runtime.DotAiError) as exc:
+                healthy = False
+                runner.say(f"  {terminal.badge('FAIL')} LSP: {exc}")
+        else:
+            runner.say(f"  {terminal.badge('OK')} no managed language servers")
     if overview:
         runner.say(f"\n{terminal.heading('Summary:')}\n  {_component_counts(manifest)}")
         if healthy:
@@ -259,7 +273,8 @@ def _backup_files_for(target: Path) -> set[Path]:
 
 
 def doctor(manifest: dict[str, Any], runner: runtime.Runner, manifest_path: Path | None = None) -> bool:
-    healthy = print_status(manifest, runner, manifest_path=manifest_path, maintenance=False)
+    sections = set(manifest["managedSections"]) if "managedSections" in manifest else None
+    healthy = print_status(manifest, runner, sections, manifest_path=manifest_path, maintenance=False)
     privacy = omp_config.hide_secrets_status(manifest, runner)
     if privacy is not None:
         label, detail = privacy

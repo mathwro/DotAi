@@ -72,7 +72,7 @@ def _ensure_prerequisite_manager(runner: runtime.Runner, manager: dict[str, Any]
     name = manager["name"]
     if runner.succeeds(manager["check"]):
         return True
-    if "blocked" in manager and runner.argv(manager["check"])[0] != manager["binary"]:
+    if "blocked" in manager and runner.tool_path(manager["binary"]):
         detail = f"{name} was found but could not run. {manager['blocked']}"
         runner.failures.append(detail)
         runner.say(f"{terminal.badge('FAIL')} {detail}")
@@ -111,7 +111,8 @@ def _run_probe(runner: runtime.Runner, command: Any, *, exit_only: bool = False)
     runner.secrets.update(terminal.credential_values(command))
     try:
         result = subprocess.run(
-            runner.argv(command), env=runner.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
+            runner.argv(command), env=runner.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            cwd=runner.cwd,
         )
         # Verification without a minimum version has always depended on exit status alone.
         errors = "replace" if exit_only else "strict"
@@ -211,6 +212,8 @@ def reconcile_packages(
     mode: str,
     force: bool = False,
     include_dependencies: bool = False,
+    *,
+    section: str = "packages",
 ) -> None:
     manager = _PREREQUISITE_MANAGERS.get(runner.platform)
     manager_ready: bool | None = None
@@ -218,6 +221,7 @@ def reconcile_packages(
     for package in manifest["packages"]:
         name = package["name"]
         failures_before = len(runner.failures)
+        target = name if section == "packages" else package["language"]
         blocked = False
         installed, present, version, diagnostic = _probe_package(package, runner)
         dependency = package.get("updateGroup") == "dependency"
@@ -240,7 +244,7 @@ def reconcile_packages(
                 runner.failures.append(f"{name}: no {operation} commands for {runner.platform}")
                 runner.say(f"{terminal.badge('FAIL')} {name}: unsupported platform {runner.platform}")
                 if reporting:
-                    runner.update_failed("packages", name, dependency=dependency)
+                    runner.update_failed(section, target, dependency=dependency)
                 continue
             else:
                 if manager is not None and _steps_use_command(steps, manager["binary"]):
@@ -251,7 +255,7 @@ def reconcile_packages(
                         runner.say(f"{terminal.badge(badge)} {name}: {operation} skipped ({manager['name']} unavailable)")
                         if not present:
                             if reporting:
-                                runner.update_failed("packages", name, dependency=dependency)
+                                runner.update_failed(section, target, dependency=dependency)
                             continue
                         blocked = True
                 if not blocked:
@@ -263,6 +267,12 @@ def reconcile_packages(
                         current = match.group() if match else "unknown"
                         label += f" (current {current}, minimum {package['minimumVersion']})"
                     runtime.run_steps(steps, runner, label)
+                    if runner.dry_run and section == "packages":
+                        check = runtime.selected(package["check"], runner.platform)
+                        if isinstance(check, list) and check:
+                            runner.planned_tools.add(check[0])
+                            if check[0] == "node":
+                                runner.planned_tools.add("npm")
         if package.get("configure"):
             configure_steps = runtime.selected(package["configure"], runner.platform)
             if manager is None or manager_ready is not False or not _steps_use_command(configure_steps, manager["binary"]):
@@ -284,7 +294,7 @@ def reconcile_packages(
             runner.say("  Next step: Run the check command directly or retry with --verbose for sanitized diagnostics.")
         if reporting:
             if blocked or len(runner.failures) > failures_before:
-                runner.update_failed("packages", name, dependency=dependency and (include_dependencies or not healthy))
+                runner.update_failed(section, target, dependency=dependency and (include_dependencies or not healthy))
             elif not skipped:
                 before = _observed_version(version, diagnostic, runner) if present else None
                 after = _observed_version(final, cause, runner)

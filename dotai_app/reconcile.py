@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 from . import health
+from . import lsp
 from . import manifest as manifests
 from . import mcp as mcp_config
 from . import omp as omp_config
@@ -98,6 +99,22 @@ def reconcile(
                 runner.update_failed("mcp", next(iter(servers)) if len(servers) == 1 else None)
             elif servers:
                 runner.update_results.append("Reconciled: MCP configuration")
+    selections = manifest.get("lsp", {})
+    if selections and (active_sections is None or "lsp" in active_sections):
+        runner.plan_section("Language servers (LSP)")
+        failures_before = len(runner.failures)
+        try:
+            unhealthy = lsp.reconcile(selections, runner, mode, force)
+            if unhealthy and len(runner.failures) == failures_before:
+                raise runtime.DotAiError("Some language servers need attention.")
+        except (OSError, runtime.DotAiError) as exc:
+            runner.failures.append(str(exc))
+            runner.say(f"{terminal.badge('FAIL')} LSP: {exc}")
+            if reporting:
+                runner.update_failed("lsp", next(iter(selections)) if len(selections) == 1 else None)
+        else:
+            if reporting and len(runner.failures) == failures_before:
+                runner.update_results.append("Reconciled: LSP configuration")
     if runner.planning:
         if active_sections is None:
             runner.plan_section("OMP routing (managed separately)")
@@ -113,6 +130,8 @@ def reconcile(
     if guided and not runner.failures:
         # Packages already verified their results; routing is a separate opt-in.
         checks = {"mcp"}
+        if selections:
+            checks.add("lsp")
         if manifest["skills"]:
             checks.add("skills")
         if manifest["marketplaces"] or manifest["plugins"]:
