@@ -547,6 +547,17 @@ class UpstreamDriftCheckTests(unittest.TestCase):
                 b'{path: path.join(userAgentDir, ".mcp.json"), level: "user"}'
             ),
             check_upstream.OMP_MCP_DOC_URL: b"# MCP\\nother tools' home-directory configs are never read",
+            check_upstream.OMP_CONNECTION_URL: (
+                b'export function isSameMCPConnection(left, right) {\n'
+                b'if (!Bun.deepEquals(left.auth, right.auth) || !Bun.deepEquals(left.oauth, right.oauth)) return false;\n'
+                b'if ((left.requestIdFormat ?? "number") !== (right.requestIdFormat ?? "number")) return false;\n'
+                b'const leftTransport = left.transport ?? (left.command ? "stdio" : left.url ? "http" : "stdio");\n'
+                b'if (leftTransport !== rightTransport) return false;\n'
+                b'if (leftTransport === "stdio") return left.command === right.command && '
+                b'Bun.deepEquals(left.args, right.args) && Bun.deepEquals(left.env, right.env) && left.cwd === right.cwd;\n'
+                b'return left.url === right.url && Bun.deepEquals(left.headers, right.headers);\n'
+                b'}\nequivalent: isSameMCPConnection,'
+            ),
             "https://omp.sh/install": installer,
             "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh": installer,
             "https://build.stencil.so/api/products/omp/latest/linux-x86_64?channel=stable": b'{"version":"9.1.0"}',
@@ -590,6 +601,10 @@ class UpstreamDriftCheckTests(unittest.TestCase):
             (check_upstream.OMP_DISCOVERY_URL, b'"user"', b'"project"', "DRIFT"),
             (check_upstream.OMP_DISCOVERY_URL, b'data.mcpServers', b'data.servers', "DRIFT"),
             (check_upstream.OMP_MCP_DOC_URL, b'never', b'also', "DRIFT"),
+            (check_upstream.OMP_CONNECTION_URL, b'left.url === right.url', b'left.url.trim() === right.url', "DRIFT"),
+            (check_upstream.OMP_CONNECTION_URL, b'left.headers', b'left.timeout', "DRIFT"),
+            (check_upstream.OMP_CONNECTION_URL, b'"number"', b'"string"', "DRIFT"),
+            (check_upstream.OMP_CONNECTION_URL, b'', b'', "FAIL"),
             (check_upstream.OMP_DISCOVERY_URL, b'', b'', "FAIL"),
         ):
             sources = self.bootstrap_sources()

@@ -30,6 +30,7 @@ from dotai_app import terminal
 OMP_MAIN = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/"
 OMP_DISCOVERY_URL = OMP_MAIN + "packages/coding-agent/src/discovery/builtin.ts"
 OMP_MCP_DOC_URL = OMP_MAIN + "docs/mcp-config.md"
+OMP_CONNECTION_URL = OMP_MAIN + "packages/coding-agent/src/capability/mcp.ts"
 DEFAULT_OMP_MODELS_URL = (
     "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/catalog/src/models.json"
 )
@@ -674,9 +675,10 @@ def check_mcp_discovery(timeout: int) -> dict[str, str]:
     try:
         source = fetch_bytes(OMP_DISCOVERY_URL, timeout=timeout).decode()
         guide = fetch_bytes(OMP_MCP_DOC_URL, timeout=timeout).decode()
+        capability = fetch_bytes(OMP_CONNECTION_URL, timeout=timeout).decode()
     except (runtime.DotAiError, UnicodeError) as exc:
         return {"status": "FAIL", "message": f"Cannot read OMP discovery sources: {exc}"}
-    if not source.strip() or not guide.startswith("# "):
+    if not source.strip() or not guide.startswith("# ") or not capability.strip():
         return {"status": "FAIL", "message": "Missing OMP discovery source or MCP guide"}
 
     paths = re.findall(r'path\.join\(\s*userAgentDir,\s*"([^"]+)"\s*\),\s*level:\s*"user"', source)
@@ -685,11 +687,22 @@ def check_mcp_discovery(timeout: int) -> dict[str, str]:
         changes.append("agent directory or user file precedence")
     if "data.mcpServers" not in source:
         changes.append("native mcpServers container")
+    comparator = re.search(r"function isSameMCPConnection\b(.*?)\n}", capability, re.S)
+    body = " ".join(comparator[1].split()) if comparator else ""
+    fields = set(re.findall(r"\b(?:left|right)\.(\w+)", body))
+    if fields != {"auth", "oauth", "transport", "command", "args", "env", "cwd", "url", "headers", "requestIdFormat"} or not (
+        "equivalent: isSameMCPConnection" in capability
+        and 'left.requestIdFormat ?? "number"' in body
+        and "leftTransport !== rightTransport" in body
+        and all(f"left.{key} === right.{key}" in body for key in ("url", "command", "cwd"))
+        and all(f"Bun.deepEquals(left.{key}, right.{key})" in body for key in ("args", "env", "headers", "auth", "oauth"))
+    ):
+        changes.append("connection equivalence")
     if "other tools' home-directory configs are never read" not in guide:
         changes.append("foreign home configuration policy")
     if changes:
         return {"status": "DRIFT", "message": "Review OMP MCP discovery: " + ", ".join(changes)}
-    return {"status": "OK", "message": "Native user files and foreign home exclusions match"}
+    return {"status": "OK", "message": "Native user files, connection equivalence and foreign home exclusions match"}
 
 
 def check_skills_engine(metadata_file: Path | None, timeout: int) -> dict[str, Any]:
