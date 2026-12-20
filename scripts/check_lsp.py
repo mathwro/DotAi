@@ -10,6 +10,11 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from dotai_app import runtime
+
 # Files, call site, symbol, expected definition. Lines are one-based.
 PYTHON = ({'pyproject.toml': '', 'core.py': 'def twice(n: int) -> int:\n    return n * 2\n',
            'main.py': 'from core import twice\nanswer = twice(21)\n'}, 'main.py:2', 'twice', 'core.py:1')
@@ -42,7 +47,7 @@ def navigate(run, project, server, env):
         '--definition', definition, '--reference', caller)
 
 
-def verify(home, language, server):
+def verify(home, language, server, github_token=None):
     stack = home / 'stack.json'
     shutil.copyfile(ROOT / 'stack.example.json', stack)
     project = home / 'project'
@@ -57,7 +62,10 @@ def verify(home, language, server):
 
     def run(*args):
         command = [sys.executable, ROOT / 'dotai.py', '--manifest', stack, *args]
-        result = subprocess.run(command, cwd=project, env=env, timeout=600,
+        child_env = env
+        if github_token and (args[:2] == ('lsp', 'install') or args[0] == 'update'):
+            child_env = dict(env, DOTAI_LSP_GITHUB_TOKEN=github_token)
+        result = subprocess.run(command, cwd=project, env=child_env, timeout=600,
                                 stdout=subprocess.PIPE, encoding='utf-8', errors='replace')
         print(result.stdout, end='', flush=True)
         result.check_returncode()
@@ -89,12 +97,20 @@ def main():
     for language, entry in catalog['languages'].items():
         for server in entry['servers']:
             languages.setdefault(server, language)
+    # Keep the job credential out of server processes and ecosystem installers.
+    token = os.environ.pop('DOTAI_LSP_GITHUB_TOKEN', None)
+    platform = runtime.detect_platform()
     failures = []
     for server in catalog['servers'] if args.full else SMOKE:
         print(f'::group::{server}', flush=True)
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                verify(Path(tmp).resolve(), languages[server], server)
+                package = catalog['packages'][catalog['servers'][server]['package']]
+                steps = runtime.selected(package['install'], platform) if 'release' in package else []
+                github_release = 'github' in package.get('release', {}) and any(
+                    '{repo}/dotai_app/lsp_catalog.py' in step for step in steps
+                )
+                verify(Path(tmp).resolve(), languages[server], server, token if github_release else None)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             print(f'::error::{server}: {exc}', flush=True)
             failures.append(server)

@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import tarfile
@@ -72,6 +73,23 @@ class VerifiedReleaseTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.bin = self.home / '.local' / 'bin'
+
+    def test_ci_token_only_authenticates_release_metadata(self):
+        binary = b'marksman'
+        asset = {'name': 'marksman-linux-arm64', 'digest': 'sha256:' + hashlib.sha256(binary).hexdigest(),
+                 'browser_download_url': 'https://example.invalid/binary'}
+        metadata = json.dumps({'assets': [asset]}).encode()
+        with patch.dict(os.environ, DOTAI_LSP_GITHUB_TOKEN='fixture'), patch.object(
+            lsp_catalog.platform, 'machine', return_value='arm64'
+        ), patch.object(lsp_catalog.urllib.request, 'urlopen', side_effect=[
+            io.BytesIO(metadata), io.BytesIO(binary)
+        ]) as fetch:
+            lsp_catalog._install_release('marksman', self.home)
+        api, download = (call.args[0] for call in fetch.call_args_list)
+        self.assertEqual(api.host, 'api.github.com')
+        self.assertEqual(api.get_header('Authorization'), 'Bearer fixture')
+        self.assertNotIn('Authorization', api.headers)
+        self.assertEqual(download, asset['browser_download_url'])
 
     def test_bad_digest_preserves_current_command_and_unmanaged_binary_is_protected(self):
         self.install('marksman', b'first')

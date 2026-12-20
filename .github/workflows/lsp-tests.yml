@@ -77,6 +77,8 @@ jobs:
           "RUSTUP_HOME=$HOME/.rustup" >> $env:GITHUB_ENV
           "CARGO_HOME=$HOME/.cargo" >> $env:GITHUB_ENV
       - name: Exercise real installers and navigation
+        env:
+          DOTAI_LSP_GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/check_lsp.py ${{ github.event_name != 'pull_request' && '--full' || '' }}
 
   arch:
@@ -94,3 +96,5 @@ jobs:
         with:
           persist-credentials: false
       - run: python scripts/check_lsp.py --full
+        env:
+          DOTAI_LSP_GITHUB_TOKEN: ${{ github.token }}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -82,7 +83,7 @@ def packages(selections: dict, runner: runtime.Runner) -> list[dict]:
     return result
 
 
-def _read(url: str) -> str:
+def _read(url: str | urllib.request.Request) -> str:
     with urllib.request.urlopen(url, timeout=30) as response:
         return response.read().decode('utf-8')
 
@@ -103,7 +104,10 @@ def _release(source: dict) -> tuple[str, str]:
     if not arch:
         raise ValueError(f'Unsupported architecture: {platform.machine()}')
     name = source['asset'].format(arch=arch, os='osx' if sys.platform == 'darwin' else 'linux')
-    metadata = json.loads(_read(f"https://api.github.com/repos/{source['github']}/releases/latest"))
+    request = urllib.request.Request(f"https://api.github.com/repos/{source['github']}/releases/latest")
+    if token := os.environ.get('DOTAI_LSP_GITHUB_TOKEN'):
+        request.add_unredirected_header('Authorization', f'Bearer {token}')
+    metadata = json.loads(_read(request))
     for asset in metadata['assets']:
         if asset['name'] == name:
             return asset['browser_download_url'], (asset.get('digest') or '').removeprefix('sha256:')
