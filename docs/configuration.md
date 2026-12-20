@@ -53,13 +53,28 @@ Use `update --stack-only` to skip both offers. Scoped updates (`--only` or `--ta
 
 Self-update requires a clean `stable` or `main` checkout with the official GitHub origin. DotAi does not stash, reset, change branches or merge divergent history. A failed accepted upgrade stops the run; resolve the Git issue or use `update --stack-only`. Guided review requires the current commit to match its release tag and be part of the locally fetched `origin/stable` history. A modified checkout, source archive or development branch can still refresh its declared stack.
 
+## MCP server instructions
+
+DotAi combines compatible timeout and instruction requirements for the same connection. For example, declaring `instructions: false` on one alias and `timeout: 30` on another can yield one provider with both settings. A later duplicate cannot satisfy a timeout or policy ignored by OMP. For this precedence check, URLs are literal (including trailing slashes), omitted headers differ from `{}`, and omitted stdio arguments differ from `[]`.
+
+New stacks pair `documentation-research` with `instructions: false` on Context7 and Microsoft Learn. The skill starts from repository evidence, then uses Context7 for version-sensitive third-party questions or Learn for Microsoft products. Tool descriptions remain visible and higher-priority rules can still require lookups.
+
+For an existing stack, follow the [staged migration](#upgrading-from-v090). A combined `apply` or `update` can disable server instructions even if the replacement skill fails to install. To restore server guidance, explicitly set `instructions` to `true` and reconcile. Removing the field alone stops management without changing the installed value.
+
+For HTTP, SSE and stdio servers, `mcp.servers.<name>.instructions` controls whether OMP includes that server's own instructions in the prompt. Set it to the JSON boolean `false` to keep the tools without the instruction block, or `true` to require instructions explicitly. Omit the field to leave the provider's choice alone. [OMP defaults to including instructions](https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md#supported-server-fields) when its setting is absent. DotAi checks an explicit policy against an actual boolean, not a string or number.
+
+For a new server, use `./dotai.py add mcp docs --url https://example.com/mcp --instructions false`. For an existing customized server, edit just `instructions` in `stack.json` to retain other declared options; `add` replaces the whole manifest entry. Preview with `./dotai.py plan --only mcp`, then run `./dotai.py apply --only mcp` and start a new OMP session. This setting does not override higher-priority harness or project instructions.
+
+Equivalent requirements can share a provider. OMP uses the first enabled definition of an equivalent connection, so adding another alias with the opposite policy is not a workaround. Resolve conflicting declarations, disabled servers or ambiguous aliases before retrying. A scoped operation cannot take over a healthy alias used by an unselected requirement. Apply compatible changes together with `--only mcp`. DotAi keeps unrelated headers, environment references and authentication settings when updating a matching provider.
+
 ## Configuration safety
 
 DotAi updates configuration conservatively:
 
 - Unmanaged MCP servers and top-level settings are preserved.
 - Existing manifest and MCP files receive private timestamped backups before a managed change, including `add` mutations that modify `stack.json`; unchanged additions create no redundant backup.
-- MCP servers are matched semantically across configurations OMP can discover, so aliases and provider-specific fields such as authentication headers do not create duplicates. One healthy provider entry can satisfy multiple equivalent managed requirements.
+- Global MCP checks use `mcpServers` in `~/.omp/agent/mcp.json` and its compatibility sibling `.mcp.json`, in that order. The first definition of a name wins. An enabled alias with extra authentication fields can satisfy multiple equivalent requirements. For another profile or agent directory, set `mcp.target` to its `mcp.json`; DotAi does not infer the active profile. A custom filename is checked on its own.
+- Project files (including this checkout) and other tools' home configurations no longer count. If a server now appears missing, preview `./dotai.py plan --only mcp`, then run `./dotai.py apply --only mcp`. DotAi does not import credentials from those files; declare any required references explicitly.
 - Required stdio `cwd`, server `timeout`, and enabled state participate in health matching. Reconciliation prefers exact managed names, then matching working directories when distinguishing stdio instances with the same command and arguments. An enabled target alias can be reconciled without dropping its unrelated settings, but cannot be overwritten for another requirement after it has been selected. Ambiguous write candidates require manual resolution.
 - Discovery retains each entry's file and section. DotAi writes only the target file's `mcpServers` container; entries in `servers`, `mcp`, or other provider files remain untouched. A drifting provider entry without a writable target match requires manual resolution rather than overwriting a same-named unrelated target server.
 - Malformed argument lists on unrelated stdio entries do not match managed servers or prevent reconciliation; those entries remain unchanged, including during dry runs.
@@ -91,15 +106,96 @@ On Ubuntu, Arch and WSL, the baseline follows stable releases without pinning ap
 
 - **OMP:** DotAi runs the `omp.sh/install` script only if it matches `scripts/install.sh` from the official GitHub repository byte for byte. The installer then verifies OMP's signed release manifest and binary. Updates use `omp update`.
 - **uv:** DotAi downloads `uv-installer.sh` for GitHub's latest stable release and checks its SHA-256 against that release's asset metadata before running it. Updates use `uv self update` with `--include-dependencies` on the DotAi command.
-- **RTK:** Install and update resolve the latest GitHub release once and fetch both `checksums.txt` and the Linux archive (`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-gnu`) from that tag. DotAi checks the archive's SHA-256 before extraction or replacement. Updates skip the download when the installed version is current or newer.
+- **[Optional RTK](#optional-rtk):** Install and update resolve the latest GitHub release once and fetch both `checksums.txt` and the Linux archive (`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-gnu`) from that tag. DotAi checks the archive's SHA-256 before extraction or replacement. Updates skip the download when the installed version is current or newer.
 
-These checks trust the upstream publishers and GitHub. If a download or verification fails, the affected installer stops; retry after any release rollout or GitHub API rate limit clears. No GitHub login is needed. To review and adopt these changes in an existing `stack.json`, run `./dotai.py recommendations apply --enforce`.
+These checks trust the upstream publishers and GitHub. If a download or verification fails, the affected installer stops; retry after any release rollout or GitHub API rate limit clears. No GitHub login is needed. Review baseline changes with `./dotai.py recommendations` before adopting them; optional recipes are separate.
+
+## Skills CLI prerequisites
+
+Installing, refreshing or listing skills for cleanup runs `skills@latest`. It requires **Node.js 22.20.0 or newer** and a working `npx` from npm, even without Modern Web Guidance. Check `node --version` and `npx --version` in the shell that launches DotAi. `./dotai.py doctor` checks both whenever skills are declared. An ordinary `apply` skips the installer check if all skill sources are already verified and current. Previews do not run the installer or require its runtime.
+
+DotAi uses Scoop's `nodejs-lts` on Windows, Homebrew's `node` on macOS, and `nodejs` plus `npm` on Arch, Ubuntu and WSL. Distribution versions vary: Ubuntu 24.04 ships Node 18. If your package source is too old, use your existing version manager or a [supported Node.js installation](https://nodejs.org/en/download) before applying. DotAi does not add another package repository or replace an existing runtime automatically. Normal updates skip present dependencies; `--include-dependencies` requests an update from the configured source, not a guarantee of a compatible version.
+
+A failed prerequisite blocks the Skills CLI, not unrelated integrations. Once the runtime is available, repeat the failed command with the original manifest and scope. For a missed initial install, use `./dotai.py apply --only skills`.
+
+### Installer privacy and security assessments
+
+DotAi passes `--no-telemetry` to Skills CLI installs and refreshes, including for existing manifests. This disables CLI usage reporting, not network access. Downloads and optional security assessments can still send public source and skill identifiers. To suppress ordinary assessment requests too, set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` in the environment running DotAi. DotAi respects inherited opt-outs and does not force assessments. Modern Web Guidance's separate runtime opt-out also applies to its installer.
+
+Assessments are advisory. Automatic confirmation does not block flagged installations, and normal output may hide warnings. A successful install is not a security verdict or proof the downloaded revision was assessed. Review the source and its executable helpers before trusting a new skill.
+
+## Upgrading from v0.9.0
+
+Updating DotAi does not replace `stack.json`. Some behavior changes even if you decline every recommendation:
+
+- Managed Skills CLI installs and refreshes opt out of usage telemetry. Downloads and eligible security assessments can still send repository and skill identifiers. Keep Modern Web Guidance’s separate runtime opt-out.
+- Skill operations now check for Node.js 22.20.0 or newer and working `npx`. Normal updates do not upgrade an existing dependency automatically.
+- Global MCP checks no longer count another tool’s home configuration, project-only entries or shadowed connections. Review newly missing servers before applying. DotAi does not import credentials from those files.
+
+### Upgrade DotAi first
+
+Before running `./dotai.py update`, back up `stack.json`, OMP settings, MCP configuration and any edited skill copies. Accept the DotAi release upgrade. When the restarted command offers **curated changes**, choose `n` (none) to postpone adoption. This still refreshes your existing stack and can overwrite edited skills. To stop before that refresh, press Ctrl+C at the **guided** recommendation prompt instead. The completed DotAi upgrade stays installed.
+
+### Migrate in stages
+
+Once your checkout has the new release, run `./dotai.py recommendations`. Check the proposed skill removals and compare customized or untracked entries with `stack.example.json` yourself. No pending change does not mean every default matches. Avoid `--enforce` for a routine upgrade.
+
+1. **Adopt the skills first.** Run `./dotai.py recommendations apply --only skills`. Review [both workflow skill sources](extending.md#development-workflow) together. Accepting retirements can remove verified skill copies immediately.
+2. **Verify the replacement.** In `stack.json`, confirm `documentation-research` appears in both `skills` and `checkSkills` for `mathwro/Skills`. A general skills check can pass with the old selection. Run these commands in order, stopping on failure:
+
+   ```sh
+   ./dotai.py plan --only skills
+   ./dotai.py apply --only skills
+   ./dotai.py status --only skills
+   ./dotai.py status --only skills --target documentation-research
+   ```
+
+   The last command checks the whole matching source. If the selection is absent or the target does not report `OK` for `mathwro/Skills`, leave the MCP changes pending.
+3. **Review the remaining changes.** Run `./dotai.py recommendations apply` and choose `e` (each). Accept the Context7 and Microsoft Learn changes if you want their tools without provider instructions. Decide separately whether to [keep RTK or turn off rewriting](#optional-rtk). Removing declarations does not uninstall RTK or unregister its extension.
+4. **Apply and check.** Run `./dotai.py plan`, review the proposed commands, then run `./dotai.py apply`. Restart OMP, check `./dotai.py status` and repeat the plan. Investigate unexpected writes; postponed recommendations can still appear.
+
+### Roll back the migration
+
+Restore the selections from **before the first review**, preserving later personal edits. Preview the forced refresh, then run it if the listed sources are correct:
+
+```sh
+./dotai.py apply --only skills --update-skills --dry-run
+./dotai.py apply --only skills --update-skills
+```
+
+This fetches current upstream content, not historical versions. Restore saved copies afterward if you need exact versions. Refreshing does not remove undeclared skills. Check for `finalize-branch` alongside `commit-and-document` and `pragmatic-testing` alongside `test-driven-development`. Before removing a leftover, verify its source, agent and path. Leave shared, independently installed or uncertain copies untouched.
+
+Omitting `instructions` does not undo an installed MCP setting. Restore the previous values from your MCP backup or [explicitly enable server instructions](#mcp-server-instructions) and reconcile. Review [RTK registration](#optional-rtk) and binaries separately. Restart OMP and run `./dotai.py status`.
+
+## Optional RTK
+
+New stacks rely on OMP's native shell output handling. RTK can shorten verbose output, but automatic rewriting adds overhead and may omit details such as diff lines or passing test names. RTK can also keep local command history and recall data.
+
+**Opt in:** With OMP installed, back up `stack.json` and copy the `RTK` package object from [stack.rtk.json](../stack.rtk.json) into `packages` once. For the CLI alone, omit its `configure` field. For automatic rewriting, keep `configure` and append the supplied path to `ompExtensions` without replacing other entries. Keep curl available on Linux. Do not replace your entire manifest with this recipe.
+
+Leave `managedSections` out of your main manifest. A standalone recipe can list the sections it manages (`packages`, `extensions`, `skills`, `plugins`, `mcp`) once each, with at least one selected. `plan`, `apply`, `update` and `status` stay within that scope; `--only` and `--target` can only narrow it. Scoped updates skip guided offers. Recommendation review requires a full manifest.
+
+The RTK recipe manages only packages and extensions, so its empty skill list cannot clear OMP privacy settings. Preview it with `./dotai.py --manifest stack.rtk.json plan`. Running `./dotai.py --manifest stack.rtk.json apply --only packages --only extensions` enables automatic rewriting without adding RTK to your main manifest. Use the same manifest for subsequent updates. `--only packages` alone still initializes Pi; omit `configure` for CLI-only use.
+
+After copying the package into your main manifest:
+
+```sh
+./dotai.py validate
+./dotai.py plan --target RTK
+./dotai.py apply --target RTK
+```
+
+For automatic rewriting, also run `./dotai.py apply --only extensions`, restart OMP, then check `./dotai.py status --only extensions`. For CLI-only use, explicitly prefix commands such as `rtk git status`. Optional recipes are not refreshed by baseline recommendations; compare the linked recipe when upgrading.
+
+**Existing installations:** Pulling does not disable RTK. In `./dotai.py recommendations apply`, choose `e` for individual review. Answer `k` for both the RTK package and its extension to keep them as personal selections without repeated removal prompts. Answer `n` to postpone or `y` for both to remove the declarations. For CLI-only use, keep the package, remove its `configure` field and remove the extension declaration. Customized or untracked entries may not be offered; review them manually.
+
+**Turning off rewriting requires a separate step.** Removing declarations does not unregister an existing extension. Back up the global OMP configuration and Pi source. Remove only `~/.pi/agent/extensions/rtk.ts` (or its expanded equivalent) from OMP's global `extensions` list, preserving other entries. Restart OMP and check `omp config get extensions --json`. Leave independent Pi use, the binary and history alone unless you separately choose to remove them. To restore, reinstate the saved selections and Pi source, then repeat the relevant apply steps above. Reinitialization generates the current extension, not necessarily the old bytes.
 
 ## Managed OMP extensions
 
-RTK 0.43 or newer is configured through `rtk init -g --agent pi`. This creates `~/.pi/agent/extensions/rtk.ts`, which DotAi appends to OMP's global extensions without removing user-configured entries. Restart OMP after the first installation; `./dotai.py status` verifies both registration and source availability.
+The optional RTK integration configures RTK 0.43 or newer through `rtk init -g --agent pi`. This creates `~/.pi/agent/extensions/rtk.ts`, which DotAi appends to OMP's global extensions without removing user-configured entries. Status verifies both registration and source availability.
 
-The manifest declares RTK's `minimumVersion` as `0.43`. Package checks compare the command's reported `major.minor[.patch]` version from stdout or stderr; an older installed binary is upgraded, while a missing binary is installed. Status does not silently accept an unsupported or unparseable RTK. Other packages may declare the same optional constraint.
+The optional recipe declares RTK's `minimumVersion` as `0.43`. Package checks compare the command's reported `major.minor[.patch]` version from stdout or stderr; an older installed binary is upgraded, while a missing binary is installed. Status does not silently accept an unsupported or unparseable RTK. Other packages may declare the same optional constraint.
 
 For packages with `updateGroup: "dependency"`, normal `update` leaves a present binary unchanged unless `--include-dependencies` is supplied, even when its version is below `minimumVersion` or cannot be parsed. This opt-in takes precedence over minimum-version upgrades during updates; missing dependencies are still installed. A skipped dependency with an unresolved minimum-version check remains unhealthy and causes reconciliation verification to fail. `apply` still upgrades present packages below their minimum, and normal updates still upgrade core packages.
 

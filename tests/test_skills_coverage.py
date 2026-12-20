@@ -136,6 +136,10 @@ class SkillCoverageTests(unittest.TestCase):
         binary.chmod(0o755)
         real_run = subprocess.run
         def external_boundary(command, **kwargs):
+            if command == ["node", "--version"]:
+                return subprocess.CompletedProcess(command, 0, b"v24.1.0\n", b"")
+            if command == ["npx", "--version"]:
+                return subprocess.CompletedProcess(command, 0)
             if isinstance(command, list) and command[0] == "npx":
                 command = [sys.executable, str(binary), *command[1:]]
             return real_run(command, **kwargs)

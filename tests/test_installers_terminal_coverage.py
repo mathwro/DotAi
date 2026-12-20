@@ -24,7 +24,8 @@ from dotai_app import packages, runtime, terminal
 
 
 def example_package(name: str) -> dict:
-    manifest = json.loads((ROOT / "stack.example.json").read_text(encoding="utf-8"))
+    path = ROOT / ("stack.rtk.json" if name == "RTK" else "stack.example.json")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
     return next(package for package in manifest["packages"] if package["name"] == name)
 
 

@@ -24,6 +24,8 @@ PINNED_X86_DIGEST = "1" * 64
 PINNED_ARM_DIGEST = "2" * 64
 NEWER_X86_DIGEST = "a" * 64
 NEWER_ARM_DIGEST = "b" * 64
+SKILLS_REVISION = "ab" * 20
+SKILLS_SRC = f"https://raw.githubusercontent.com/vercel-labs/skills/{SKILLS_REVISION}/src/"
 
 
 def make_rtk_install_script(tag: str, x86_digest: str, arm_digest: str) -> str:
@@ -211,8 +213,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
             code = check_upstream.main(["--color", "never", *args])
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_rtk_check_passes_for_unpinned_latest_release_recipe_with_checksums_verification(self) -> None:
-        real_example = ROOT / "stack.example.json"
+    def test_default_rtk_check_verifies_optional_stack_against_latest_checksums(self) -> None:
         latest = make_release_payload(
             "v1.2.0",
             NEWER_X86_DIGEST,
@@ -229,8 +230,6 @@ class UpstreamDriftCheckTests(unittest.TestCase):
             code, out, err = self.run_cli(
                 "--check-rtk",
                 "--fail-on-outdated",
-                "--manifest",
-                str(real_example),
                 "--rtk-latest-release-file",
                 str(self.rtk_latest_path),
             )
@@ -241,7 +240,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertIn("v1.2.0", out)
 
     def test_rtk_check_fails_when_latest_release_checksums_disagree_with_asset_digests(self) -> None:
-        real_example = ROOT / "stack.example.json"
+        real_example = ROOT / "stack.rtk.json"
         latest = make_release_payload(
             "v1.2.0",
             NEWER_X86_DIGEST,
@@ -538,6 +537,97 @@ class UpstreamDriftCheckTests(unittest.TestCase):
     def bootstrap_sources(self):
         installer = b"#!/bin/sh\nset -e\n"
         return {
+            "https://registry.npmjs.org/skills/latest": json.dumps({
+                "version": "99.0.0", "gitHead": SKILLS_REVISION,
+                "engines": {"node": f">={check_upstream.skills.SKILLS_NODE_MINIMUM}"}
+            }).encode(),
+            SKILLS_SRC + "cli.ts": b"""
+                const { config } = await loadCliConfig(restArgs, {
+                  noConfig: addOpts.noConfig, noTelemetry: addOpts.noTelemetry, auditOverride: addOpts.audit,
+                });
+                await runAdd(addSource, { ...addOpts, config });
+            """,
+            SKILLS_SRC + "commands/add/add.ts": b"""
+                const ADD_OPTIONS = { 'no-telemetry': { type: 'boolean' } };
+                const options: AddOptions = { noTelemetry: values['no-telemetry'] };
+                const repoPrivacyPromise = repoInfoPromise.then((info) => (info ? info.private : null));
+                const canFetchAudit = !options.bypassAudit && isAuditEnabled() && !!auditRepo;
+                const auditPromise = canFetchAudit
+                  ? repoPrivacyPromise.then((isPrivate) =>
+                      isPrivate === false ? fetchAuditData(auditRepo, auditSlugs) : null
+                    )
+                  : Promise.resolve(null);
+            """,
+            SKILLS_SRC + "config/cli.ts": b"""
+                applyRuntimeConfig(loaded.config, {
+                  noTelemetry: options.noTelemetry || args.includes('--no-telemetry'),
+                  auditOverride: options.auditOverride,
+                });
+                if (overrides.noTelemetry) {
+                  setTelemetryEnabled(false);
+                } else if (config.telemetry !== undefined) {
+                  setTelemetryEnabled(config.telemetry);
+                }
+                if (overrides.auditOverride === true) {
+                  setAuditPolicy({ forceEnabled: true, enabled: true, exclude: auditFields.exclude });
+                } else if (overrides.auditOverride === false) {
+                  setAuditPolicy({ enabled: false, exclude: auditFields.exclude });
+                } else if (auditFields.enabled !== undefined || auditFields.exclude !== undefined) {
+                  setAuditPolicy({ enabled: auditFields.enabled ?? true, exclude: auditFields.exclude });
+                } else if (config.telemetry === false || overrides.noTelemetry) {
+                  // Keep assessments independent of usage reporting.
+                  setAuditPolicy({ enabled: true });
+                }
+            """,
+            SKILLS_SRC + "utils/telemetry.ts": b"""
+                export function setTelemetryEnabled(enabled: boolean | undefined): void {
+                  configuredTelemetryEnabled = enabled;
+                }
+                export function isEnabled(): boolean {
+                  if (isTelemetryEnvOptedOut()) return false;
+                  return configuredTelemetryEnabled ?? true;
+                }
+                export function track(data: TelemetryData): void {
+                  if (!isEnabled()) return;
+                }
+            """,
+            SKILLS_SRC + "security/audit.ts": b"""
+                function isEnvOptOut(value: string | undefined): boolean {
+                  if (!value) return false;
+                  const normalized = value.trim().toLowerCase();
+                  return normalized !== '0' && normalized !== 'false';
+                }
+                export function isAuditEnabled(): boolean {
+                  const auditPolicy = getAuditPolicy();
+                  if (auditPolicy?.forceEnabled) return true;
+                  if (auditPolicy?.enabled === false) return false;
+                  if (auditPolicy?.enabled === true) {
+                    return !isEnvOptOut(process.env.DISABLE_TELEMETRY) && !isEnvOptOut(process.env.DO_NOT_TRACK);
+                  }
+                  return isTelemetryEnabled();
+                }
+                const uniqueSlugs = [...new Set(skillSlugs)].filter(
+                  (slug) => !isAuditExcluded(getAuditPolicy()?.exclude, source, slug)
+                );
+                const params = new URLSearchParams({ source, skills: uniqueSlugs.join(',') });
+            """,
+            check_upstream.OMP_DISCOVERY_URL: (
+                b'const userAgentDir = getAgentDir(); expandEnvVarsDeep(data.mcpServers);'
+                b'{path: path.join(userAgentDir, "mcp.json"), level: "user"},'
+                b'{path: path.join(userAgentDir, ".mcp.json"), level: "user"}'
+            ),
+            check_upstream.OMP_MCP_DOC_URL: b"# MCP\\nother tools' home-directory configs are never read",
+            check_upstream.OMP_CONNECTION_URL: (
+                b'export function isSameMCPConnection(left, right) {\n'
+                b'if (!Bun.deepEquals(left.auth, right.auth) || !Bun.deepEquals(left.oauth, right.oauth)) return false;\n'
+                b'if ((left.requestIdFormat ?? "number") !== (right.requestIdFormat ?? "number")) return false;\n'
+                b'const leftTransport = left.transport ?? (left.command ? "stdio" : left.url ? "http" : "stdio");\n'
+                b'if (leftTransport !== rightTransport) return false;\n'
+                b'if (leftTransport === "stdio") return left.command === right.command && '
+                b'Bun.deepEquals(left.args, right.args) && Bun.deepEquals(left.env, right.env) && left.cwd === right.cwd;\n'
+                b'return left.url === right.url && Bun.deepEquals(left.headers, right.headers);\n'
+                b'}\nequivalent: isSameMCPConnection,'
+            ),
             "https://omp.sh/install": installer,
             "https://raw.githubusercontent.com/can1357/oh-my-pi/main/scripts/install.sh": installer,
             "https://build.stencil.so/api/products/omp/latest/linux-x86_64?channel=stable": b'{"version":"9.1.0"}',
@@ -576,6 +666,136 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertIn("OMP: offline", out)
         self.assertIn("uv: offline", out)
 
+    def test_mcp_scope_changes_and_unavailable_sources_are_distinct(self) -> None:
+        for url, before, after, status in (
+            (check_upstream.OMP_DISCOVERY_URL, b'"user"', b'"project"', "DRIFT"),
+            (check_upstream.OMP_DISCOVERY_URL, b'data.mcpServers', b'data.servers', "DRIFT"),
+            (check_upstream.OMP_MCP_DOC_URL, b'never', b'also', "DRIFT"),
+            (check_upstream.OMP_CONNECTION_URL, b'left.url === right.url', b'left.url.trim() === right.url', "DRIFT"),
+            (check_upstream.OMP_CONNECTION_URL, b'left.headers', b'left.timeout', "DRIFT"),
+            (check_upstream.OMP_CONNECTION_URL, b'"number"', b'"string"', "DRIFT"),
+            (check_upstream.OMP_CONNECTION_URL, b'', b'', "FAIL"),
+            (check_upstream.OMP_DISCOVERY_URL, b'', b'', "FAIL"),
+        ):
+            sources = self.bootstrap_sources()
+            sources[url] = sources[url].replace(before, after) if before else b""
+            with self.subTest(before=before), mock.patch.object(
+                check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url],
+            ):
+                code, out, _ = self.run_cli("--check-mcp", "--json")
+                self.assertEqual(json.loads(out)["mcp"]["status"], status)
+                self.assertEqual(code, int(status == "FAIL"))
+                self.assertEqual(self.run_cli("--check-mcp", "--fail-on-outdated")[0], 1)
+
+    def test_skills_formatting_and_unrelated_options_do_not_trigger_drift(self) -> None:
+        sources = self.bootstrap_sources()
+        for path, before, after in (
+            ("cli.ts", b"noTelemetry: addOpts.noTelemetry, auditOverride: addOpts.audit,",
+             b'auditOverride:addOpts.audit, extra: true, "noTelemetry" : addOpts.noTelemetry'),
+            ("commands/add/add.ts", b"type: 'boolean'", b"short: 't', type : 'boolean',"),
+            ("commands/add/add.ts", b"const options: AddOptions =", b"const parsed ="),
+            ("commands/add/add.ts", b"isPrivate === false ?", b"isPrivate===false\n?"),
+            ("config/cli.ts", b"enabled: auditFields.enabled ?? true, exclude: auditFields.exclude",
+             b"exclude:auditFields.exclude, other: 1, enabled:auditFields.enabled??true,"),
+            ("config/cli.ts", b"setAuditPolicy({ enabled: true });", b"setAuditPolicy ( { extra:1, enabled:true, } );"),
+            ("utils/telemetry.ts", b"if (!isEnabled()) return;", b"if(!isEnabled( )) /* disabled */ return ;"),
+            ("security/audit.ts", b"source, skills: uniqueSlugs.join(',')",
+             b"skills : uniqueSlugs.join( ',' ), source,"),
+        ):
+            url = SKILLS_SRC + path
+            self.assertIn(before, sources[url])
+            sources[url] = sources[url].replace(before, after)
+        for url in sources:
+            if url.startswith(SKILLS_SRC):
+                sources[url] = sources[url].replace(b"'", b'"')
+        with mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url]):
+            code, out, _ = self.run_cli("--check-skills", "--json", "--fail-on-outdated")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["skills"]["status"], "OK")
+
+    def test_skills_source_drift_identifies_policy_and_respects_exit_policy(self) -> None:
+        for path, before, after, issue in (
+            ("commands/add/add.ts", b"'no-telemetry':", b"'private':", "telemetry"),
+            ("cli.ts", b"noTelemetry: addOpts.noTelemetry", b"noTelemetry: false", "telemetry"),
+            ("cli.ts", b"auditOverride: addOpts.audit", b"auditOverride: addOpts.audit ?? true", "assessment"),
+            ("cli.ts", b"auditOverride: addOpts.audit,", b"}, {auditOverride: addOpts.audit,", "assessment"),
+            ("config/cli.ts", b"auditOverride: options.auditOverride", b"auditOverride: true", "assessment"),
+            ("config/cli.ts", b"auditOverride: options.auditOverride,",
+             b"}, {auditOverride: options.auditOverride,", "assessment"),
+            ("config/cli.ts", b"overrides.auditOverride === true", b"overrides.auditOverride !== false", "assessment"),
+            ("config/cli.ts", b"setTelemetryEnabled(false)", b"setTelemetryEnabled(true)", "telemetry"),
+            ("utils/telemetry.ts", b"if (!isEnabled()) return;", b"", "telemetry"),
+            ("utils/telemetry.ts", b"if (!isEnabled()) return;", b"send(); if (!isEnabled()) return;", "telemetry"),
+            ("config/cli.ts", b"{ enabled: true }", b"{ enabled: false }", "assessment"),
+            ("config/cli.ts", b"{ enabled: true }", b"{ forceEnabled: true, enabled: true }", "assessment"),
+            ("config/cli.ts", b"auditFields.exclude !== undefined", b"false", "assessment"),
+            ("config/cli.ts", b"enabled: auditFields.enabled ?? true", b"enabled: true", "assessment"),
+            ("security/audit.ts", b"DO_NOT_TRACK", b"OTHER", "assessment"),
+            ("security/audit.ts", b"DISABLE_TELEMETRY", b"OTHER", "assessment"),
+            ("security/audit.ts", b"!isAuditExcluded", b"isAuditExcluded", "assessment"),
+            ("security/audit.ts", b"&& !isEnvOptOut", b"|| !isEnvOptOut", "assessment"),
+            ("security/audit.ts", b"uniqueSlugs.join", b"skillSlugs.join", "assessment"),
+            ("commands/add/add.ts", b"info.private : null", b"info.private : false", "assessment"),
+            ("commands/add/add.ts", b"isPrivate === false", b"!isPrivate", "assessment"),
+            ("commands/add/add.ts", b"= canFetchAudit", b"= !canFetchAudit", "assessment"),
+            ("commands/add/add.ts", b"isAuditEnabled()", b"isTelemetryEnabled()", "assessment"),
+        ):
+            sources = self.bootstrap_sources()
+            url = SKILLS_SRC + path
+            sources[url] = sources[url].replace(before, after)
+            with self.subTest(path=path, before=before), mock.patch.object(
+                check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url],
+            ):
+                code, out, _ = self.run_cli("--check-skills", "--json")
+                self.assertEqual(code, 0)
+                report = json.loads(out)["skills"]
+                self.assertEqual(report["status"], "DRIFT")
+                self.assertIn(issue, report["message"])
+                self.assertIn(SKILLS_REVISION, report["message"])
+                self.assertEqual(self.run_cli("--check-skills", "--fail-on-outdated")[0], 1)
+
+    def test_skills_source_outage_preserves_node_diagnostic_without_claiming_policy_drift(self) -> None:
+        for source in (b"", b"<html>not found</html>", b"\xff", check_upstream.runtime.DotAiError("offline")):
+            metadata = json.dumps({"gitHead": SKILLS_REVISION, "engines": {"node": ">=24.0.0"}}).encode()
+            with self.subTest(source=source), mock.patch.object(
+                check_upstream, "fetch_bytes", side_effect=[metadata, source],
+            ):
+                code, out, _ = self.run_cli("--check-skills", "--json")
+                self.assertEqual(code, 1)
+                report = json.loads(out)["skills"]
+                self.assertEqual(report["status"], "FAIL")
+                self.assertEqual(report["node"], ">=24.0.0")
+                self.assertIn("review Node", report["message"])
+
+    def test_skills_saved_metadata_never_downloads_source_even_with_git_head(self) -> None:
+        fixture = self.root / "skills.json"
+        fixture.write_bytes(self.bootstrap_sources()["https://registry.npmjs.org/skills/latest"])
+        with mock.patch.object(check_upstream, "fetch_bytes", side_effect=AssertionError("unexpected network")):
+            code, out, _ = self.run_cli("--check-skills", "--skills-file", str(fixture), "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["skills"]["status"], "OK")
+
+    def test_skills_engine_change_respects_drift_exit_policy(self) -> None:
+        fixture = self.write_json(self.root / "skills.json", {"engines": {"node": ">=24.0.0"}})
+        args = ("--check-skills", "--skills-file", str(fixture))
+        code, out, _ = self.run_cli(*args)
+        self.assertEqual(code, 0)
+        self.assertIn("[DRIFT]", out)
+        self.assertIn(">=24.0.0", out)
+        code, out, _ = self.run_cli(*args, "--fail-on-outdated", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["status"], "DRIFT")
+
+    def test_skills_unavailable_or_invalid_is_not_confirmed_drift(self) -> None:
+        for response in (
+            check_upstream.runtime.DotAiError("offline"), b'{"engines":{}}', b"not JSON",
+            b'{"engines":{"node":">=22"}}', b'{"engines":{"node":">=22"},"gitHead":"../main"}',
+        ):
+            with self.subTest(response=response), mock.patch.object(check_upstream, "fetch_bytes", side_effect=[response]):
+                code, out, _ = self.run_cli("--check-skills", "--json")
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(out)["skills"]["status"], "FAIL")
+
     def test_combined_json_output_and_github_headers_honor_tokens(self) -> None:
         sources = self.bootstrap_sources()
         patch = mock.patch.object(check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url])
@@ -609,6 +829,8 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertEqual(payload["status"], "DRIFT")
         self.assertEqual(payload["routing"]["status"], "OK")
         self.assertEqual(payload["bootstraps"]["status"], "OK")
+        self.assertEqual(payload["skills"]["status"], "OK")
+        self.assertEqual(payload["mcp"]["status"], "OK")
         self.assertEqual(payload["rtk"]["status"], "DRIFT")
         self.assertEqual(payload["rtk"]["pinnedTag"], "v0.50.0")
         self.assertEqual(payload["rtk"]["latestTag"], "v1.2.0")
@@ -656,6 +878,11 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         self.assertIn("Upstream Drift Check: `DRIFT`", summary_text)
         self.assertIn(NEWER_X86_DIGEST, summary_text)
         self.assertIn("Linux Bootstrap Sources (`OK`)", summary_text)
+        self.assertIn("skills@latest", summary_text)
+        self.assertIn(SKILLS_REVISION, summary_text)
+        self.assertIn("telemetry", summary_text)
+        self.assertIn("assessment", summary_text)
+        self.assertIn(f">={check_upstream.skills.SKILLS_NODE_MINIMUM}", summary_text)
 
         bad_code, bad_out, bad_err = self.run_cli(
             "--check-routing",

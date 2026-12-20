@@ -6,6 +6,8 @@ Preview with `./dotai.py plan`, then run `./dotai.py apply`. Limit either comman
 
 ## Add a skill source
 
+Adding a declaration does not need Node.js. See [Skills CLI prerequisites](configuration.md#skills-cli-prerequisites) before installing, refreshing or uninstalling a skill.
+
 ```sh
 ./dotai.py add skill owner/repository --skill review
 ```
@@ -26,7 +28,7 @@ For a skill that needs persistent, non-secret OMP child-command defaults, repeat
 
 This option saves `ompEnvironment` with the skill entry; `apply` applies it automatically before skill installation. Repeat these options when replacing the same source. Only simple literal values are supported; see [skill environment defaults](configuration.md#skill-environment-defaults) for allowed characters, environment precedence, backups, and runtime requirements. Existing users should prefer accepting the complete recommendation through `recommendations apply --only skills`, so the privacy setting travels with the selected skill.
 
-After synchronization, restart OMP so it discovers newly installed skills. With OMP's default `skills.enableSkillCommands` setting, invoke them as `/skill:<name>` commands, for example `/skill:grilling` or `/skill:commit-and-document`; the shorter `/<name>` form is not the registered command syntax.
+After synchronization, restart OMP so it discovers newly installed skills. With OMP's default `skills.enableSkillCommands` setting, invoke them as `/skill:<name>` commands, for example `/skill:grilling` or `/skill:finalize-branch`; the shorter `/<name>` form is not the registered command syntax.
 
 Normal `apply` runs leave named skills untouched only when their configured-agent files match the GitHub folder tree hash in the skills.sh v3 global lock and its source metadata matches the requested repository. The lock is keyed by skill name, not agent: another agent's independent copy does not prove ownership of the configured target. DotAi checks the entire installed folder, including supporting files and executable modes, rather than trusting a matching name or `SKILL.md` alone. This verifies the local installation, not whether the upstream source has changed.
 
@@ -37,6 +39,14 @@ Public GitHub repository-root spellings such as `owner/repo`, `github:owner/repo
 `./dotai.py update` refreshes every declared skill source from its configured repository/ref, even when installed files match the local lock. It uses the skills and agent from your manifest after any approved recommendations, not every skill in the global lock. Refreshing replaces installed copies, including local edits. Use `./dotai.py update --only skills` to skip package updates and recommendation review. Preview with `./dotai.py update --dry-run`, then restart OMP to load refreshed skills.
 
 Sources without named `checkSkills` cannot be confirmed installed and are still reconciled on each run. Naming the expected skills enables source and content verification; it does not override missing or ambiguous ownership evidence.
+
+## Development workflow
+
+`choosing-branch-structure` guides branch selection and verified local commits at coherent milestones. Say “leave changes uncommitted” to opt out. `pragmatic-debugging` helps with unclear failures; `pragmatic-testing` selects checks based on behavior and risk. “Is this branch ready to release?” asks for an assessment. “Get this branch ready to release” asks `finalize-branch` to check the whole branch, correct stale documentation and commit remaining verified work, not publish it. Required independent reviews depend on available, trusted agents and delegation permission. These are instructions, not enforced controls.
+
+For existing stacks, preview `./dotai.py recommendations --only skills`. Review `mathwro/Skills` and `obra/superpowers` together: the former replaces `commit-and-document` with the new lifecycle skills; the latter drops strict `test-driven-development` and `writing-skills` but keeps verification and review feedback guidance. Adopting only one source can leave competing testing instructions or a coverage gap. Keep specialized skill-authoring workflows project-local.
+
+Back up custom work before accepting retirements. Run `./dotai.py recommendations apply --only skills`, then `./dotai.py plan --only skills` and `./dotai.py apply --only skills`. Restart OMP. For customized or untracked sources, compare selections with `stack.example.json` and merge deliberately rather than enforcing all replacements. Old manifests can still refresh the legacy skill. To revert, restore the previous selections and refresh; this fetches current upstream content, not historical copies. Separately review any newly installed skills left behind.
 
 ## Adopt curated recommendations
 
@@ -49,7 +59,9 @@ Sources without named `checkSkills` cannot be confirmed installed and are still 
 ./dotai.py apply
 ```
 
-The preview shows changed package recipes, skill selections, MCP servers and OMP extensions without printing configuration values. Adoption offers all, each or none, backs up your manifest and records accepted entries in `recommended-baseline.json` and `recommended-skills.json`. It does not install additions. Accepted skill removals retire verified copies immediately.
+The preview shows changed package recipes, skill selections, MCP servers and OMP extensions without printing configuration values. Adoption offers all, each or none, backs up your manifest before editing it and records accepted entries in `recommended-baseline.json` and `recommended-skills.json`. It does not install additions. Accepted skill removals retire verified copies immediately.
+
+When a package or OMP extension leaves the baseline, choose **each** to decide separately. Answer `y` to remove its declaration, `n` to postpone, or `k` to keep it as a personal selection. Keeping removes only the recommendation ownership record for this manifest. It leaves installed files and configuration alone and stops repeated retirement prompts. Personal entries are still reconciled by `apply` and `update`. This choice is also available during guided updates.
 
 Use `--only skills` on either recommendation command for skills alone. Local edits are preserved unless you request `--enforce` and approve the proposed replacement. Custom tools, servers and extensions remain yours.
 
@@ -60,6 +72,10 @@ DotAi retires source-proven copies directly inside the configured agent's skill 
 The Skills CLI can include other agents' directories even with `--agent` selected. Post-removal verification ignores entries outside the configured and canonical skill roots; source-specific deletion checks still reject foreign paths. An unrelated Codex skill therefore cannot make a completed universal retirement fail verification.
 
 If listing, directory removal, or verification fails, the manifest and recommendation ownership are restored so retirement remains pending; directories already removed are not restored. Remaining files cannot be reported as a successful retirement even if their source metadata disappears. An installation failure after an accepted addition or migration retains the saved configuration for retry and does not record successful reconciliation.
+
+When replacing [MCP server instructions](configuration.md#mcp-server-instructions) with a skill, follow the [staged migration](configuration.md#upgrading-from-v090). Verify the replacement before accepting the MCP changes.
+
+If installation fails after you’ve disabled server instructions, fix the reported error, retry `./dotai.py apply --only skills` (or `./dotai.py update --only skills` for a refresh), then restart OMP. Keep the same manifest and skill targets. If you need the server guidance back in the meantime, set `instructions` to `true` on the affected servers in `stack.json`, run `./dotai.py apply --only mcp` and restart OMP. Removing the field alone does not restore instructions.
 
 The first run on an existing installation establishes recommendation ownership conservatively from exact matches in the current example. Entries DotAi cannot prove it previously recommended remain user-owned. To review exact recommendations for locally differing sources, run `./dotai.py recommendations apply --only skills --enforce`.
 
@@ -78,6 +94,16 @@ DotAi shows the affected sources, skill selections, and proposed agent changes, 
 After the migration, future `./dotai.py apply` runs use `~/.agents/skills/`. `apply` alone intentionally does not change an existing manifest's agent selections.
 
 ## Add a remote MCP server
+
+`add mcp` accepts `--instructions false` or `--instructions true` for remote and stdio servers. For example, to keep Context7 tools available without its server instruction block:
+
+```sh
+./dotai.py add mcp context7 --url https://mcp.context7.com/mcp --instructions false
+./dotai.py plan --only mcp
+./dotai.py apply --only mcp
+```
+
+Repeat existing headers and options when replacing a declaration. Omit `--instructions` to leave the provider's policy unmanaged, not to reset it. Restart OMP after applying. This setting does not remove tool descriptions or override harness or project rules. It does not change other servers: if you opt out for only one documentation provider, the other may still supply instructions.
 
 ```sh
 ./dotai.py add mcp example --url https://example.com/mcp

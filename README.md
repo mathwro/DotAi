@@ -6,6 +6,8 @@ Set up the same AI development environment on macOS, Ubuntu, Arch Linux, WSL or 
 
 You need Git and Python 3.10+ on your `PATH`. If [Homebrew](https://brew.sh/) on macOS or [Scoop](https://scoop.sh/) on Windows is missing, `apply` and `update` ask before installing it in an interactive terminal.
 
+Skill installation needs [Node.js 22.20.0 or newer and npx](docs/configuration.md#skills-cli-prerequisites). On Ubuntu 24.04 and corresponding WSL distributions, activate a compatible Node.js release before `apply`; the default distribution package is too old.
+
 **macOS, Linux or WSL**
 
 ```sh
@@ -32,9 +34,9 @@ python dotai.py status
 
 ## What you get
 
-- **Tools:** Oh My Pi, RTK, Graphify, GitHub CLI, Node.js, uv and curl. [Project graph generation](docs/configuration.md#optional-graphify) is opt-in.
-- **Skills:** selected guidance for implementation, review, testing, planning and web development. See [the exact selections](stack.example.json).
-- **Documentation servers:** Context7 and Microsoft Learn via MCP.
+- **Tools:** Oh My Pi, Graphify, GitHub CLI, Node.js, uv and curl. [RTK and automatic shell rewriting](docs/configuration.md#optional-rtk) and [project graph generation](docs/configuration.md#optional-graphify) are opt-in.
+- **Skills:** [development workflow](docs/extending.md#development-workflow), review, planning and web development. The branch skill calls for verified local commits unless you ask to leave changes uncommitted. Publishing requires separate approval.
+- **Documentation:** `documentation-research` guides when to use Context7 and Microsoft Learn. Their tools stay available without [server-provided instructions](docs/configuration.md#mcp-server-instructions).
 
 ## Everyday use
 
@@ -48,6 +50,8 @@ Run commands from the DotAi directory. In PowerShell, replace `./dotai.py` with 
 | Review new releases and refresh my setup | `./dotai.py update` |
 | Refresh only my declared stack | `./dotai.py update --stack-only` |
 | See what's new in the curated stack | `./dotai.py recommendations` |
+
+**Upgrading from v0.9.0?** Read the [staged migration guide](docs/configuration.md#upgrading-from-v090) before running `update`. Postpone recommendations during the upgrade so you can verify the new research skill before disabling server instructions. RTK is now optional.
 
 **For routine maintenance, run `./dotai.py update`.** In a terminal, DotAi offers a newer published release, lets you accept all, some or none of its curated changes, then refreshes your stack and checks the result. No `git pull` needed.
 

@@ -147,6 +147,10 @@ class RemoveIntegrationTests(unittest.TestCase):
         real_run = subprocess.run
 
         def route_commands(command, *args, **kwargs):
+            if command == ["node", "--version"]:
+                return subprocess.CompletedProcess(command, 0, b"v24.1.0\n", b"")
+            if command == ["npx", "--version"]:
+                return subprocess.CompletedProcess(command, 0)
             if isinstance(command, list) and command:
                 if command[0] == "npx":
                     command = [sys.executable, str(npx_script), *command[1:]]

@@ -19,30 +19,9 @@ def desired_mcp(manifest: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
 
 
 def mcp_config_paths(target: Path) -> list[Path]:
-    candidates = [
-        target,
-        runtime.home_dir() / ".omp" / "agent" / "mcp.json",
-        runtime.ROOT / ".omp" / "mcp.json",
-        runtime.ROOT / ".omp" / ".mcp.json",
-        runtime.ROOT / "mcp.json",
-        runtime.ROOT / ".mcp.json",
-        runtime.home_dir() / ".config" / "opencode" / "opencode.json",
-        runtime.ROOT / "opencode.json",
-        runtime.home_dir() / ".cursor" / "mcp.json",
-        runtime.ROOT / ".cursor" / "mcp.json",
-        runtime.home_dir() / ".vscode" / "mcp.json",
-        runtime.ROOT / ".vscode" / "mcp.json",
-        runtime.home_dir() / ".claude" / "mcp.json",
-        runtime.ROOT / ".claude" / "mcp.json",
-    ]
-    unique: list[Path] = []
-    seen: set[Path] = set()
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if resolved not in seen:
-            seen.add(resolved)
-            unique.append(candidate)
-    return unique
+    if target.name in ("mcp.json", ".mcp.json"):
+        return [target.with_name("mcp.json"), target.with_name(".mcp.json")]
+    return [target]
 
 
 def load_mcp_config(path: Path) -> dict[str, Any]:
@@ -62,6 +41,8 @@ def load_mcp_config(path: Path) -> dict[str, Any]:
 
 def discover_mcp_servers(target: Path) -> list[tuple[str, dict[str, Any], Path, str, bool]]:
     discovered: list[tuple[str, dict[str, Any], Path, str, bool]] = []
+    seen: set[str] = set()
+    disabled: set[str] = set()
     for path in mcp_config_paths(target):
         if not path.is_file():
             continue
@@ -69,15 +50,13 @@ def discover_mcp_servers(target: Path) -> list[tuple[str, dict[str, Any], Path, 
             config = load_mcp_config(path)
         except (OSError, runtime.DotAiError):
             continue
-        disabled = set(config.get("disabledServers", []))
-        for section in ("mcpServers", "servers", "mcp"):
-            servers = config.get(section)
-            if not isinstance(servers, dict):
+        disabled.update(config.get("disabledServers", []))
+        for name, server in config.get("mcpServers", {}).items():
+            if name in seen or not isinstance(server, dict):
                 continue
-            for name, server in servers.items():
-                if not isinstance(server, dict):
-                    continue
-                discovered.append((name, server, path, section, name not in disabled and server.get("enabled") is not False))
+            seen.add(name)
+            enabled = name not in disabled and server.get("enabled") is not False
+            discovered.append((name, server, path, "mcpServers", enabled))
     return discovered
 
 
@@ -99,8 +78,21 @@ def server_identity_matches(found: dict[str, Any], required: dict[str, Any]) -> 
     return found.get("command") == required.get("command") and found_args == required_args
 
 
+def _same_connection(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    # Native OMP deduplication is stricter than DotAi's endpoint matching.
+    transport = left.get("type", "stdio" if "command" in left else "http")
+    if transport != right.get("type", "stdio" if "command" in right else "http"):
+        return False
+    if left.get("requestIdFormat", "number") != right.get("requestIdFormat", "number"):
+        return False
+    inputs = ("command", "args", "env", "cwd") if transport == "stdio" else ("url", "headers")
+    return all(left.get(key) == right.get(key) for key in (*inputs, "auth", "oauth"))
+
+
 def server_satisfies(found: dict[str, Any], required: dict[str, Any]) -> bool:
     if not server_identity_matches(found, required):
+        return False
+    if "instructions" in required and found.get("instructions") is not required["instructions"]:
         return False
     for field in ("cwd", "timeout", "enabled"):
         if field in required and found.get(field, True if field == "enabled" else None) != required[field]:
@@ -113,6 +105,30 @@ def server_satisfies(found: dict[str, Any], required: dict[str, Any]) -> bool:
     return True
 
 
+def _shadowed(
+    discovered: list[tuple[str, dict[str, Any], Path, str, bool]],
+    path: Path, alias: str, server: dict[str, Any],
+) -> bool:
+    for name, found, source, _, enabled in discovered:
+        if name == alias:
+            return source != path
+        if enabled and _same_connection(found, server):
+            return True
+    return False
+
+
+def _matching_provider(
+    discovered: list[tuple[str, dict[str, Any], Path, str, bool]], required: dict[str, Any],
+) -> tuple[Path, str, str] | None:
+    for alias, found, path, section, enabled in discovered:
+        if not enabled or not server_satisfies(found, required):
+            continue
+        if _shadowed(discovered, path, alias, found):
+            continue
+        return path, section, alias
+    return None
+
+
 def sync_mcp(
     manifest: dict[str, Any], runner: runtime.Runner, unselected_servers: dict[str, Any] | None = None,
 ) -> bool:
@@ -120,40 +136,68 @@ def sync_mcp(
     existing = load_mcp_config(target)
     servers = dict(existing.get("mcpServers", {}))
     discovered = discover_mcp_servers(target)
+    selected = dict(mcp["servers"])
     changes = 0
-    planned: dict[str, str] | None = {} if runner.planning else None
+    planned: dict[str, str] | None = {} if runner.dry_run else None
     conflicts: list[str] = []
     used: set[tuple[Path, str, str]] = set()
     if unselected_servers:
         # Keep these slots available for healthy matches, but never repurpose them as writable aliases.
         for alias, found, path, section, enabled in discovered:
-            if path != target or section != "mcpServers" or alias in mcp["servers"]:
+            if path != target or section != "mcpServers":
                 continue
             if alias in unselected_servers or (
                 enabled and any(server_satisfies(found, other) for other in unselected_servers.values())
             ):
                 used.add((path, section, alias))
+    # A connection has only one effective timeout and prompt policy. Combine
+    # compatible constraints before reserving a less restrictive provider.
+    matches = {name: _matching_provider(discovered, server) for name, server in selected.items()}
     for name, required in mcp["servers"].items():
-        match = next(
-            ((path, section, alias) for alias, found, path, section, enabled in discovered if enabled and server_satisfies(found, required)),
-            None,
-        )
+        for other_name, other in mcp["servers"].items():
+            if name == other_name or (matches[name] and matches[other_name]):
+                continue
+            if not _same_connection(required, other):
+                continue
+            for field in ("timeout", "instructions"):
+                if field in other and field not in required:
+                    required = {**required, field: other[field]}
+        selected[name] = required
+    # Reserve healthy policies before any edit, including aliases needed later.
+    for name, required in selected.items():
+        if required is not mcp["servers"][name]:
+            matches[name] = _matching_provider(discovered, required)
+        if "instructions" in required and matches[name] is not None:
+            used.add(matches[name])
+    for name, required in selected.items():
+        match = _matching_provider(discovered, required) if changes else matches[name]
         if match is not None:
             used.add(match)
             if planned is not None:
                 path, section, alias = match
                 if path == target and section == "mcpServers" and alias in planned:
                     planned[alias] += f" (also serves {name})"
-                else:
+                elif runner.planning:
                     provider = f" via {alias}" if alias != name else ""
                     runner.say(f"{terminal.badge('OK')} {name}{provider} in {path}")
             continue
-        available = [
-            entry for entry in discovered
-            if (entry[2], entry[3], entry[0]) not in used
-            and not (entry[2] == target and entry[3] == "mcpServers" and entry[0] in mcp["servers"] and entry[0] != name)
-        ]
-        if required.get("enabled") is False or any(
+        if "instructions" in required and any(
+            "instructions" in other and other["instructions"] is not required["instructions"]
+            and _same_connection(other, required)
+            for group in (selected, unselected_servers or {}) for other in group.values()
+        ):
+            conflicts.append(f"{name} (conflicting instructions)")
+            continue
+        available = []
+        for entry in discovered:
+            alias, _, path, section, _ = entry
+            if (path, section, alias) in used:
+                continue
+            if path == target and section == "mcpServers" and alias != name and alias in selected:
+                if not _same_connection(selected[alias], required):
+                    continue
+            available.append(entry)
+        if name in existing.get("disabledServers", []) or required.get("enabled") is False or any(
             not enabled and (alias == name or server_identity_matches(found, required))
             for alias, found, _, _, enabled in discovered
         ):
@@ -179,7 +223,9 @@ def sync_mcp(
             if candidates:
                 alias = candidates[0][0]
         if alias is None:
-            if any(server_identity_matches(found, required) for _, found, _, _, _ in available):
+            if any(alias == name or server_identity_matches(found, required) for alias, found, _, _, _ in available) or (
+                any(_same_connection(found, required) for _, found, _, _, _ in discovered)
+            ):
                 conflicts.append(name)
                 continue
             servers[name] = required
@@ -187,7 +233,7 @@ def sync_mcp(
             discovered.append((name, required, target, "mcpServers", True))
             changes += 1
             if planned is not None:
-                planned[name] = f"Add {name}"
+                planned[name] = f"Add {name}{terminal.mcp_instruction_label(required)}"
             continue
 
         used.add((target, "mcpServers", alias))
@@ -201,44 +247,57 @@ def sync_mcp(
                 updated[key] = {**updated[key], **value}
             else:
                 updated[key] = value
-        if updated != current:
-            servers[alias] = updated
-            if planned is not None:
-                planned[alias] = f"Update {name}" if name == alias else f"Update {alias} for {name}"
-            for index, (found_alias, _, path, section, _) in enumerate(discovered):
-                if path == target and section == "mcpServers" and found_alias == alias:
-                    discovered[index] = (alias, updated, target, "mcpServers", True)
-                    break
-            else:
-                discovered.append((alias, updated, target, "mcpServers", True))
-            changes += 1
+        if _shadowed(discovered, target, alias, updated) or (
+            "instructions" in required and not same_server
+            and any(server_identity_matches(found, required) for _, found, _, _, _ in discovered)
+        ):
+            conflicts.append(name)
+            continue
+        if isinstance(current, dict) and any(
+            server_satisfies(current, other) and not server_satisfies(updated, other) for other in selected.values()
+        ):
+            conflicts.append(name)
+            continue
+        # A dict comparison would silently equate 0/1 with false/true.
+        if not server_satisfies(updated, required):
+            conflicts.append(name)
+            continue
+        servers[alias] = updated
+        if planned is not None:
+            action = f"Update {name}" if name == alias else f"Update {alias} for {name}"
+            planned[alias] = action + terminal.mcp_instruction_label(required)
+        for index, (found_alias, _, path, section, _) in enumerate(discovered):
+            if path == target and section == "mcpServers" and found_alias == alias:
+                discovered[index] = (alias, updated, target, "mcpServers", True)
+                break
+        else:
+            discovered.append((alias, updated, target, "mcpServers", True))
+        changes += 1
     if conflicts:
         detail = f"MCP servers unavailable or disabled: {', '.join(conflicts)}; resolve the provider configuration manually"
         runner.failures.append(detail)
         runner.say(f"{terminal.badge('DRIFT')} {detail}")
         return False
-    if planned is not None:
-        if not mcp["servers"]:
+    if changes == 0:
+        if not runner.planning:
+            runner.say(f"{terminal.badge('OK')} MCP: all managed servers are available through discovered provider configs")
+        elif not selected:
             runner.say(f"{terminal.badge('OK')} No managed servers")
+        return False
+    if planned is not None:
         for action in planned.values():
             runner.plan_step(f"{action} in {target}")
-        return bool(planned)
-    if changes == 0:
-        runner.say(f"{terminal.badge('OK')} MCP: all managed servers are available through discovered provider configs")
-        return False
+        return True
     merged = dict(existing)
     merged.setdefault(
         "$schema", mcp.get("$schema", "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json")
     )
     merged["mcpServers"] = servers
-    if runner.dry_run:
-        runner.say(f"{terminal.badge('RUN')} MCP: reconcile {changes} unavailable managed servers at {target}")
-        return True
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         backup = manifests.backup_manifest(target)
         runner.say(f"{terminal.badge('OK')} MCP: backup written to {backup}")
-    payload = json.dumps(merged, indent=2, sort_keys=True) + "\n"
+    payload = json.dumps(merged, indent=2) + "\n"
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False) as handle:
         handle.write(payload)
         temp_path = Path(handle.name)
@@ -267,7 +326,7 @@ def remove_mcp_server(
         return True
     backup = manifests.backup_manifest(target)
     runner.say(f"{terminal.badge('OK')} MCP: backup written to {backup}")
-    payload = json.dumps(merged, indent=2, sort_keys=True) + "\n"
+    payload = json.dumps(merged, indent=2) + "\n"
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False) as handle:
@@ -292,11 +351,11 @@ def mcp_status(manifest: dict[str, Any]) -> tuple[bool, str]:
     missing: list[str] = []
     sources: set[Path] = set()
     for name, required in mcp["servers"].items():
-        matches = [(found, path) for _, found, path, _, enabled in discovered if enabled and server_satisfies(found, required)]
-        if not matches:
-            missing.append(name)
+        match = _matching_provider(discovered, required)
+        if match is None:
+            missing.append(name + terminal.mcp_instruction_label(required))
         else:
-            sources.add(matches[0][1])
+            sources.add(match[0])
     if missing:
         return False, f"unavailable: {', '.join(missing)}"
     return True, f"{len(mcp['servers'])} managed servers available across {len(sources)} discovered config(s)"

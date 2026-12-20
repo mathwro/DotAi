@@ -12,8 +12,36 @@ import shutil
 import stat
 from . import manifest as manifests
 from . import omp as omp_config
+from . import packages as package_manager
 from . import runtime
 from . import terminal
+
+
+SKILLS_NODE_MINIMUM = "22.20.0"
+
+
+def skill_runtime_error(runner: runtime.Runner) -> str | None:
+    node_ok, _ = package_manager.package_version_check(
+        {"minimumVersion": SKILLS_NODE_MINIMUM}, runner, ["node", "--version"]
+    )
+    npx_ok = runner.succeeds(["npx", "--version"])
+    if node_ok and npx_ok:
+        return None
+    missing = []
+    if not node_ok:
+        missing.append(f"Node.js >= {SKILLS_NODE_MINIMUM}")
+    if not npx_ok:
+        missing.append("a working npx (included with npm)")
+    return f"Skills CLI requires {' and '.join(missing)}. Install or activate it on PATH and retry."
+
+
+def _require_skill_runtime(runner: runtime.Runner) -> bool:
+    error = skill_runtime_error(runner)
+    if error is None:
+        return True
+    runner.failures.append(error)
+    runner.say(f"{terminal.badge('FAIL')} {error}")
+    return False
 
 
 def skill_command(skill: dict[str, Any]) -> list[str]:
@@ -30,7 +58,7 @@ def skill_command(skill: dict[str, Any]) -> list[str]:
     wanted = skill.get("skills", ["*"])
     for name in wanted:
         command.extend(["--skill", name])
-    command.extend(["--copy", "--yes"])
+    command.extend(["--copy", "--yes", "--no-telemetry"])
     return command
 
 
@@ -141,14 +169,30 @@ def reconcile_skills(
         lock = {}
     owned = lock.get("skills") if lock.get("version") == 3 else None
     owners = owned if isinstance(owned, dict) else {}
+    checked_path = None
     for skill in manifest["skills"]:
         if not update_skills and skill_status(skill)[0] and skill_source_owned(skill, owners):
             terminal.say(f"{terminal.badge('OK')} Skills from {skill['source']}: already installed")
             continue
         declared = skill.get("ompEnvironment", {})
-        previous = {name: runner.env.get(name) for name in declared}
-        runner.env.update(declared)
+        previous = {}
+        for name, value in declared.items():
+            key = name.upper() if runner.platform == "windows" else name
+            inherited = runner.env.get(key)
+            # Environment opt-outs also suppress assessment requests. Never undo one.
+            if (key in ("DISABLE_TELEMETRY", "DO_NOT_TRACK")
+                    and inherited and inherited.strip().lower() not in ("0", "false")):
+                continue
+            previous.setdefault(key, inherited)
+            runner.env[key] = value
         try:
+            # A source can override PATH for its installer subprocess.
+            if not runner.dry_run and checked_path != runner.env["PATH"]:
+                if not _require_skill_runtime(runner):
+                    if report_update:
+                        runner.update_failed("skills", skill["source"] if len(manifest["skills"]) == 1 else None)
+                    return
+                checked_path = runner.env["PATH"]
             label = f"Reconcile skills from {skill['source']}"
             if runner.planning:
                 action = "Refresh" if update_skills else "Install or refresh"
@@ -244,6 +288,7 @@ def retirement_directory(skill: dict[str, Any], record: dict[str, Any]) -> Path:
 
 
 def remove_retired_skills(changes: list[dict[str, Any]], runner: runtime.Runner) -> None:
+    runtime_checked = False
     for change in changes:
         before = change["before"]
         after = change["after"]
@@ -265,6 +310,10 @@ def remove_retired_skills(changes: list[dict[str, Any]], runner: runtime.Runner)
                 terminal.say(f"{terminal.badge('RUN')} Remove retired {agent} skill directory: {skill_root(before) / name}")
             continue
 
+        if not runtime_checked:
+            if not _require_skill_runtime(runner):
+                return
+            runtime_checked = True
         installed = installed_skill_records(agent, runner, before["source"])
         if installed is None:
             runner.failures.append(f"Unable to list installed skills from {before['source']}")

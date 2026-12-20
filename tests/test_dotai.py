@@ -531,14 +531,12 @@ class DotAiTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            opencode = home / ".config" / "opencode" / "opencode.json"
-            opencode.parent.mkdir(parents=True)
-            opencode.write_text(
+            target.with_name(".mcp.json").write_text(
                 json.dumps(
                     {
-                        "mcp": {
+                        "mcpServers": {
                             "microsoft-learn": {
-                                "type": "remote",
+                                "type": "http",
                                 "url": "https://learn.microsoft.com/api/mcp",
                                 "enabled": True,
                             }
@@ -635,15 +633,15 @@ class DotAiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             target = home / ".omp" / "agent" / "mcp.json"
-            provider = home / ".config" / "opencode" / "opencode.json"
+            provider = target.with_name(".mcp.json")
             provider.parent.mkdir(parents=True)
             provider.write_text(
                 json.dumps(
                     {
                         "disabledServers": ["disabled-alias"],
-                        "mcp": {
+                        "mcpServers": {
                             "disabled-alias": {
-                                "type": "remote", "url": "https://mcp.context7.com/mcp"
+                                "type": "http", "url": "https://mcp.context7.com/mcp"
                             }
                         },
                     }
@@ -763,14 +761,13 @@ class DotAiTests(unittest.TestCase):
                 "managed": {"url": "https://managed.example/mcp", "timeout": 30}
             }
             with mock.patch.dict(os.environ, {"DOTAI_HOME": str(home)}), contextlib.redirect_stdout(io.StringIO()):
-                for dry_run in (True, False):
-                    with self.subTest(dry_run=dry_run):
-                        runner = runtime.Runner("ubuntu", dry_run=dry_run)
-                        self.assertFalse(mcp_config.sync_mcp(manifest, runner))
-                        self.assertTrue(runner.failures)
-                        self.assertFalse(mcp_config.mcp_status(manifest)[0])
-                        self.assertEqual(target.read_text(encoding="utf-8"), original)
-                        self.assertEqual(list(target.parent.glob("mcp.json.bak.*")), [])
+                self.assertFalse(mcp_config.mcp_status(manifest)[0])
+                self.assertTrue(mcp_config.sync_mcp(manifest, runtime.Runner("ubuntu")))
+                expected = json.loads(original)
+                expected["mcpServers"].update(manifest["mcp"]["servers"])
+                updated = json.loads(target.read_text(encoding="utf-8"))
+                for key, value in expected.items():
+                    self.assertEqual(updated[key], value)
 
     def test_mcp_sync_ignores_malformed_args_on_unrelated_disabled_server(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2166,6 +2163,57 @@ class DotAiTests(unittest.TestCase):
                         skill_manager.reconcile_skills(manifest, runtime.Runner("linux", dry_run=True))
                     self.assertIn("Reconcile skills from owner/skills", output.getvalue())
 
+    def test_skill_refresh_requires_supported_node_and_working_npx(self) -> None:
+        manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
+        manifest["skills"] = [{"source": "owner/test", "skills": ["test"]}]
+        for version, npx, expected in (
+            ("v22.19.9", True, False), ("v22.20.0", True, True),
+            ("v24.0.0", True, True), ("unknown", True, False),
+            ("v24.0.0", False, False),
+        ):
+            with self.subTest(version=version, npx=npx), tempfile.TemporaryDirectory() as home:
+                runner = runtime.Runner("linux")
+                def argv(command):
+                    if command == ["node", "--version"]:
+                        return [sys.executable, "-c", f"print({version!r})"]
+                    if command == ["npx", "--version"]:
+                        return [sys.executable, "--version"] if npx else [str(Path(home) / "missing-npx")]
+                    if command[:4] == ["npx", "--yes", "skills@latest", "add"]:
+                        return [sys.executable, "-c", f"open({str(Path(home) / 'installed')!r}, 'w').close()"]
+                    self.fail(f"unexpected command: {command}")
+                with (
+                    mock.patch.dict(os.environ, {"DOTAI_HOME": home, "XDG_STATE_HOME": home}),
+                    mock.patch.object(runner, "argv", side_effect=argv),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    skill_manager.reconcile_skills(manifest, runner, update_skills=True, report_update=True)
+                self.assertEqual((Path(home) / "installed").exists(), expected)
+                self.assertEqual(bool(runner.failures), not expected)
+                if not expected:
+                    self.assertIn("Retry:", runner.update_results[0])
+
+    def test_failed_skill_prerequisite_does_not_block_mcp(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            target = home / "mcp.json"
+            manifest = self.minimal_manifest(str(target))
+            manifest["skills"] = [{"source": "owner/test", "skills": ["test"]}]
+            manifest["mcp"]["servers"] = {"docs": {"type": "http", "url": "https://example.invalid/mcp"}}
+            path = home / "stack.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            output = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"DOTAI_HOME": directory, "DOTAI_STATE_DIR": str(home / "state")}),
+                mock.patch.object(releases, "print_release_notice"),
+                mock.patch.object(package_manager, "package_version_check", return_value=(False, "v18.0.0")),
+                mock.patch.object(runtime.Runner, "succeeds", return_value=True),
+                mock.patch.object(runtime.Runner, "run", side_effect=AssertionError("unexpected installer")),
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(cli.main(["--manifest", str(path), "apply"]), 1)
+            self.assertIn("Node.js >= 22.20.0", output.getvalue())
+            self.assertEqual(json.loads(target.read_text())["mcpServers"], manifest["mcp"]["servers"])
+
     def test_apply_leaves_healthy_skills_untouched_by_default(self) -> None:
         manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
         manifest["skills"] = [{
@@ -2915,6 +2963,7 @@ class DotAiTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"DOTAI_HOME": str(root), "DOTAI_STATE_DIR": str(state_root)}, clear=False),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
                 mock.patch.object(releases, "latest_release_version", return_value=None),
+                mock.patch.object(skill_manager, "skill_runtime_error", return_value=None),
                 mock.patch.object(runtime.Runner, "output", side_effect=[installed, "[]"]),
                 mock.patch("builtins.input", return_value="a"),
                 contextlib.redirect_stdout(output),
@@ -3019,6 +3068,7 @@ class DotAiTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"DOTAI_HOME": str(root), "DOTAI_STATE_DIR": str(state_root)}, clear=False),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
                 mock.patch.object(releases, "latest_release_version", return_value=None),
+                mock.patch.object(skill_manager, "skill_runtime_error", return_value=None),
                 mock.patch.object(runtime.Runner, "output", side_effect=[installed, remaining]),
                 mock.patch.object(runtime.Runner, "run", side_effect=install_skill),
                 mock.patch("builtins.input", side_effect=["n", "a"]),
@@ -3399,9 +3449,7 @@ class DotAiTests(unittest.TestCase):
         self.assertIn("other 0.50.0", report)
 
     def test_rtk_status_checks_minimum_version_on_supported_platforms(self) -> None:
-        manifest = manifests.load_manifest(ROOT / "stack.example.json")
-        manifest["packages"] = [next(package for package in manifest["packages"] if package["name"] == "RTK")]
-        manifest["skills"] = []
+        manifest = manifests.load_manifest(ROOT / "stack.rtk.json")
         manifest["ompExtensions"] = []
         for platform in ("windows", "macos", "ubuntu", "wsl", "arch"):
             for version, expected in (("rtk 0.42.9", False), ("rtk 0.43.0", True), ("rtk 0.50.0", True)):
@@ -3423,8 +3471,7 @@ class DotAiTests(unittest.TestCase):
                         self.assertIn("update --only packages --target RTK", output.getvalue())
 
     def test_rtk_old_version_updates_while_missing_binary_installs(self) -> None:
-        manifest = manifests.load_manifest(ROOT / "stack.example.json")
-        manifest["packages"] = [next(package for package in manifest["packages"] if package["name"] == "RTK")]
+        manifest = manifests.load_manifest(ROOT / "stack.rtk.json")
         for platform in ("windows", "macos", "ubuntu", "wsl", "arch"):
             for version, returncode, operation in (
                 ("rtk 0.42.9", 0, "Check/update RTK"),
@@ -3443,8 +3490,7 @@ class DotAiTests(unittest.TestCase):
                     self.assertIn(operation, output.getvalue())
 
     def test_install_upgrades_present_rtk_below_minimum(self) -> None:
-        manifest = manifests.load_manifest(ROOT / "stack.example.json")
-        manifest["packages"] = [next(package for package in manifest["packages"] if package["name"] == "RTK")]
+        manifest = manifests.load_manifest(ROOT / "stack.rtk.json")
         for platform in ("windows", "macos", "ubuntu", "wsl", "arch"):
             with self.subTest(platform=platform):
                 runner = runtime.Runner(platform, dry_run=True)

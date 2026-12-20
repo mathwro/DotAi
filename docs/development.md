@@ -8,6 +8,7 @@ The runtime uses only the Python standard library and supports Python 3.10 or ne
 dotai.py             Executable Python CLI entry point
 dotai_app/           Purpose-specific application modules
 stack.example.json   Tracked baseline copied for new users
+stack.rtk.json       Optional RTK package and Pi extension, separate from the baseline
 stack.json           Ignored, user-owned stack configuration
 stack.schema.json    JSON Schema for stack manifests
 routing-recommendations.json  Tracked provider/model routing recommendations
@@ -100,6 +101,7 @@ Validate the tracked example and direct executable entry point without initializ
 ```sh
 rtk python3 dotai.py --manifest stack.example.json validate
 rtk ./dotai.py --manifest stack.example.json validate
+rtk python3 dotai.py --manifest stack.rtk.json validate
 ```
 
 To check a local installation, `rtk python3 dotai.py validate` validates `stack.json` and initializes it from the example only if absent. First-use initialization also happens before dry-run previews.
@@ -119,6 +121,16 @@ The workflow increments `VERSION` in `dotai_app/releases.py` and drafts `RELEASE
 Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit or squash. After the merged commit passes the test matrix and coverage job, **Tests** tags that exact commit, publishes the reviewed notes and fast-forwards `stable` to it. Do not merge development work into `stable`: it is the installation channel, not a second development branch. Ordinary pushes do not publish. If publication fails, resolve the reported problem and rerun the failed job; it can reuse a matching tag but never moves one.
 
 ### Upstream drift check
+
+`rtk python3 scripts/check_upstream.py --check-mcp` checks OMP `main` for the native agent directory, ordered user filenames, `mcpServers`, [connection equivalence](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/capability/mcp.ts) and the documented exclusion of other tools' home files. The weekly workflow includes it. `DRIFT` means review the comparator, [native discovery](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/discovery/builtin.ts) and the [MCP guide](https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md) against the current release: refactoring or rewording can also change these signals. `FAIL` means the sources could not be checked. No upstream code runs or servers connect.
+
+`rtk python3 scripts/check_upstream.py --check-skills` compares [`skills@latest`](https://registry.npmjs.org/skills/latest) `engines.node` with `>=` plus DotAi's `SKILLS_NODE_MINIMUM`. It also reads the [public CLI source](https://github.com/vercel-labs/skills) at the npm release's `gitHead`. The weekly check looks for `add --no-telemetry` disabling usage reporting while keeping assessments for confirmed-public repositories subject to `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, audit settings and exclusions. It neither runs the CLI nor requests assessments. It cannot verify an installed revision or guarantee that assessments are available.
+
+The check looks for guards and option values in the relevant functions and calls. Whitespace, single versus double quotes, property order and unrelated options in flat objects do not matter. This is a compatibility warning, not a privacy guarantee: a refactor can hide a signal, and a new reporting path can go unnoticed.
+
+A version bump alone is `OK`. A changed range or source signal is `DRIFT` (exit `1` with `--fail-on-outdated`, otherwise `0`). Review the reported revision before changing DotAi. Unavailable sources, invalid metadata or missing `engines.node` or `gitHead` are `FAIL` (exit `1`). Add `--skills-file path/to/metadata.json` to check only the Node.js requirement offline, even if the saved response includes `gitHead`.
+
+`rtk python3 scripts/check_upstream.py --check-rtk` checks the optional Linux RTK recipe in `stack.rtk.json`. Use `--manifest path/to/stack.json` to check another manifest that declares RTK.
 
 The scheduled check covers the upstream Oh My Pi model catalog, the Linux `RTK` release recipe and Linux bootstrap sources. Run `--check-bootstraps` alone to compare `omp.sh/install` with its repository copy, sample the stable Linux x86_64 manifest and signature for availability, and check that the latest uv release lists `uv-installer.sh` with a SHA-256 digest. These checks do not read local recipes, execute installers, authenticate signatures or flag routine version changes.
 

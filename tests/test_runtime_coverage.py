@@ -894,7 +894,8 @@ class RuntimeCoverageTests(unittest.TestCase):
 
     def test_baseline_manager_updates_never_retry_as_install(self) -> None:
         baseline = json.loads((ROOT / "stack.example.json").read_text(encoding="utf-8"))
-        by_name = {pkg["name"]: pkg for pkg in baseline["packages"]}
+        optional = json.loads((ROOT / "stack.rtk.json").read_text(encoding="utf-8"))
+        by_name = {pkg["name"]: pkg for pkg in baseline["packages"] + optional["packages"]}
         for platform in ("windows", "macos", "ubuntu", "arch"):
             targets = {"Graphify": ["uv", "tool", "upgrade", "--python", "3.13", "graphifyy"]}
             if platform in ("windows", "macos"):

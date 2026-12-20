@@ -98,10 +98,13 @@ sys.exit(64)
 '''
 
 
+NPX_COMMAND = "import sys\nsys.exit(0 if sys.argv[1:] == ['--version'] else 64)\n"
+
+
 def route_external_commands(real_run, fixture_bin: Path):
-    """Run only synthetic OMP/managers as Python processes on every OS."""
+    """Run synthetic external commands as Python processes on every OS."""
     def run(command, *args, **kwargs):
-        if isinstance(command, list) and command[0] in ("omp", "scoop", "brew", "apt-get", "pacman", "node"):
+        if isinstance(command, list) and command[0] in ("omp", "scoop", "brew", "apt-get", "pacman", "node", "npx"):
             fixture = fixture_bin / (command[0] + ".py")
             if not fixture.is_file():
                 raise FileNotFoundError(command[0])
@@ -504,6 +507,23 @@ class OmpHealthCoverageTests(unittest.TestCase):
                 self.assertTrue(health.doctor(self.manifest, runtime.Runner("windows")))
             self.assertNotIn("Shell PATH:", win_report.getvalue())
 
+    def test_doctor_requires_working_npx_for_installed_skills_without_web_guidance(self) -> None:
+        skill_dir = self.home / ".agents" / "skills" / "review"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("# Review\n", encoding="utf-8")
+        self.manifest["skills"] = [{
+            "source": "owner/skills", "agent": "universal", "skills": ["review"], "checkSkills": ["review"],
+        }]
+        self.write_command("node", "print('v24.1.0')\n")
+        self.write_command("npx", "import sys\nsys.exit(1)\n")
+        broken = self.run_cli("doctor")
+        self.assertEqual(broken.returncode, 1, broken.stdout + broken.stderr)
+        self.assertRegex(broken.stdout, r"\[FAIL\].*\bnpx\b")
+
+        self.write_command("npx", NPX_COMMAND)
+        healthy = self.run_cli("doctor")
+        self.assertEqual(healthy.returncode, 0, healthy.stdout + healthy.stderr)
+
     def test_doctor_checks_modern_web_guidance_node_version_requirement(self) -> None:
         skill_dir = self.home / ".agents" / "skills" / "modern-web-guidance"
         skill_dir.mkdir(parents=True)
@@ -514,11 +534,12 @@ class OmpHealthCoverageTests(unittest.TestCase):
             "skills": ["modern-web-guidance"],
             "checkSkills": ["modern-web-guidance"],
         }]
-        for node_script, expected_healthy, expected_badge in (
+        self.write_command("npx", NPX_COMMAND)
+        for node_script, expected_healthy, web_badge in (
             (None, False, "[FAIL]"),
-            ("import sys\nprint('v20.11.1')\n", False, "[FAIL]"),
-            ("import sys\nprint('v22.0.0')\n", True, "[OK]"),
-            ("import sys\nprint('v24.1.0')\n", True, "[OK]"),
+            ("print('v20.11.1')\n", False, "[FAIL]"),
+            ("print('v22.0.0')\n", False, "[OK]"),
+            ("print('v24.1.0')\n", True, "[OK]"),
         ):
             with self.subTest(node_script=node_script):
                 node_path = self.bin / "node.py"
@@ -530,14 +551,14 @@ class OmpHealthCoverageTests(unittest.TestCase):
                 with contextlib.redirect_stdout(report):
                     self.assertEqual(health.doctor(self.manifest, runtime.Runner("linux")), expected_healthy)
                 self.assertIn("Skill runtime:", report.getvalue())
-                self.assertIn(expected_badge, report.getvalue())
-                self.assertIn("Modern Web Guidance", report.getvalue())
+                self.assertIn(f"{web_badge} Modern Web Guidance", report.getvalue())
 
     def test_doctor_detects_conflicting_inherited_skill_env_without_leaking_values(self) -> None:
         skill_dir = self.home / ".agents" / "skills" / "modern-web-guidance"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text("# Modern Web Guidance\n", encoding="utf-8")
-        self.write_command("node", "import sys\nprint('v22.3.0')\n")
+        self.write_command("node", "print('v24.1.0')\n")
+        self.write_command("npx", NPX_COMMAND)
         with contextlib.redirect_stdout(io.StringIO()):
             omp.reconcile_skill_environment({"DISABLE_TELEMETRY": "1"}, runtime.Runner("linux"))
         self.manifest["skills"] = [{

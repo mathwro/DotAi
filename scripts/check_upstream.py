@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Maintainer upstream drift checker for OMP routing and Linux package sources."""
+"""Maintainer upstream drift checker for routing, package sources and runtime requirements."""
 
 from __future__ import annotations
 
@@ -23,9 +23,14 @@ from dotai_app import manifest as manifests
 from dotai_app import releases
 from dotai_app import routing as model_routing
 from dotai_app import runtime
+from dotai_app import skills
 from dotai_app import terminal
 
 
+OMP_MAIN = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/"
+OMP_DISCOVERY_URL = OMP_MAIN + "packages/coding-agent/src/discovery/builtin.ts"
+OMP_MCP_DOC_URL = OMP_MAIN + "docs/mcp-config.md"
+OMP_CONNECTION_URL = OMP_MAIN + "packages/coding-agent/src/capability/mcp.ts"
 DEFAULT_OMP_MODELS_URL = (
     "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/catalog/src/models.json"
 )
@@ -666,6 +671,191 @@ def check_bootstrap_sources(timeout: int) -> dict[str, Any]:
     return {"status": "FAIL" if errors else "OK", "errors": errors}
 
 
+def check_mcp_discovery(timeout: int) -> dict[str, str]:
+    try:
+        source = fetch_bytes(OMP_DISCOVERY_URL, timeout=timeout).decode()
+        guide = fetch_bytes(OMP_MCP_DOC_URL, timeout=timeout).decode()
+        capability = fetch_bytes(OMP_CONNECTION_URL, timeout=timeout).decode()
+    except (runtime.DotAiError, UnicodeError) as exc:
+        return {"status": "FAIL", "message": f"Cannot read OMP discovery sources: {exc}"}
+    if not source.strip() or not guide.startswith("# ") or not capability.strip():
+        return {"status": "FAIL", "message": "Missing OMP discovery source or MCP guide"}
+
+    paths = re.findall(r'path\.join\(\s*userAgentDir,\s*"([^"]+)"\s*\),\s*level:\s*"user"', source)
+    changes = []
+    if paths != ["mcp.json", ".mcp.json"] or "userAgentDir = getAgentDir()" not in source:
+        changes.append("agent directory or user file precedence")
+    if "data.mcpServers" not in source:
+        changes.append("native mcpServers container")
+    comparator = re.search(r"function isSameMCPConnection\b(.*?)\n}", capability, re.S)
+    body = " ".join(comparator[1].split()) if comparator else ""
+    fields = set(re.findall(r"\b(?:left|right)\.(\w+)", body))
+    if fields != {"auth", "oauth", "transport", "command", "args", "env", "cwd", "url", "headers", "requestIdFormat"} or not (
+        "equivalent: isSameMCPConnection" in capability
+        and 'left.requestIdFormat ?? "number"' in body
+        and "leftTransport !== rightTransport" in body
+        and all(f"left.{key} === right.{key}" in body for key in ("url", "command", "cwd"))
+        and all(f"Bun.deepEquals(left.{key}, right.{key})" in body for key in ("args", "env", "headers", "auth", "oauth"))
+    ):
+        changes.append("connection equivalence")
+    if "other tools' home-directory configs are never read" not in guide:
+        changes.append("foreign home configuration policy")
+    if changes:
+        return {"status": "DRIFT", "message": "Review OMP MCP discovery: " + ", ".join(changes)}
+    return {"status": "OK", "message": "Native user files, connection equivalence and foreign home exclusions match"}
+
+
+def _skills_policy_changes(revision: str, timeout: int) -> list[str]:
+    def compact(text: str) -> str:
+        # Keep spaces inside flag names and string values significant.
+        return re.sub(
+            r"""('[^'\n]*'|"[^"\n]*")|//[^\n]*|/\*[\s\S]*?\*/|\s+""",
+            lambda m: f"'{m[1][1:-1]}'" if m[1] else "",
+            text,
+        )
+
+    def source(path: str) -> str:
+        url = f"https://raw.githubusercontent.com/vercel-labs/skills/{revision}/src/{path}"
+        text = fetch_bytes(url, timeout=timeout).decode()
+        if not text.strip() or text.lstrip().startswith("<"):
+            raise runtime.DotAiError(f"Missing Skills CLI source: {path}")
+        return re.sub(r"'(\w+)':", r"\1:", compact(text))
+
+    def has_fields(text: str, prefix: str, *fields: str, forbid_force: bool = False) -> bool:
+        # Require complete properties in the same flat object, not fragments from unrelated calls.
+        pattern = re.escape(compact(prefix)) + r"\{([^{}]*)\}"
+        for match in re.finditer(pattern, text):
+            body = f",{match[1]},"
+            if forbid_force and ",forceEnabled:" in body:
+                continue
+            if all(f",{compact(field)}," in body for field in fields):
+                return True
+        return False
+
+    def function_start(text: str, name: str) -> str:
+        # Only inspect the leading guards, up to the first closing brace.
+        match = re.search(r"function" + name + r"\([^)]*\)(?::\w+)?\{([^}]*)", text)
+        return match[1] if match else ""
+
+    cli = source("cli.ts")
+    add = source("commands/add/add.ts")
+    config = source("config/cli.ts")
+    telemetry = source("utils/telemetry.ts")
+    audit = source("security/audit.ts")
+
+    changes = []
+    if not (
+        has_fields(add, "'no-telemetry':", "type: 'boolean'")
+        and re.search(r"[{,]noTelemetry:values\['no-telemetry'\][,}]", add)
+        and compact("if (overrides.noTelemetry) { setTelemetryEnabled(false);") in config
+    ):
+        changes.append("add --no-telemetry handling")
+    if not (
+        compact("configuredTelemetryEnabled = enabled;") in function_start(telemetry, "setTelemetryEnabled")
+        and compact("return configuredTelemetryEnabled ?? true;") in function_start(telemetry, "isEnabled")
+        and function_start(telemetry, "track").startswith(compact("if (!isEnabled()) return;"))
+    ):
+        changes.append("usage telemetry guard")
+    if not (
+        has_fields(cli, "loadCliConfig(restArgs,", "noTelemetry: addOpts.noTelemetry", "auditOverride: addOpts.audit")
+        and has_fields(
+            config, "applyRuntimeConfig(loaded.config,",
+            "noTelemetry: options.noTelemetry || args.includes('--no-telemetry')", "auditOverride: options.auditOverride",
+        )
+    ):
+        changes.append("add telemetry and assessment option forwarding")
+    if not (
+        has_fields(
+            config, "if (overrides.auditOverride === true) { setAuditPolicy(",
+            "forceEnabled: true", "enabled: true", "exclude: auditFields.exclude",
+        )
+        and has_fields(
+            config, "else if (overrides.auditOverride === false) { setAuditPolicy(",
+            "enabled: false", forbid_force=True,
+        )
+    ):
+        changes.append("assessment overrides")
+    if not (
+        has_fields(
+            config, "else if (auditFields.enabled !== undefined || auditFields.exclude !== undefined) { setAuditPolicy(",
+            "enabled: auditFields.enabled ?? true", "exclude: auditFields.exclude", forbid_force=True,
+        )
+        and has_fields(
+            config, "else if (config.telemetry === false || overrides.noTelemetry) { setAuditPolicy(",
+            "enabled: true", forbid_force=True,
+        )
+    ):
+        changes.append("assessment settings or telemetry independence")
+
+    enabled = function_start(audit, "isAuditEnabled")
+    if not (
+        compact("if (auditPolicy?.forceEnabled) return true;") in enabled
+        and compact("if (auditPolicy?.enabled === false) return false;") in enabled
+        and compact("if (auditPolicy?.enabled === true) { return !isEnvOptOut(process.env.DISABLE_TELEMETRY) "
+                    "&& !isEnvOptOut(process.env.DO_NOT_TRACK);") in enabled
+        and compact("return normalized !== '0' && normalized !== 'false';") in function_start(audit, "isEnvOptOut")
+    ):
+        changes.append("assessment environment opt-outs")
+    if compact(".filter((slug) => !isAuditExcluded(getAuditPolicy()?.exclude, source, slug))") not in audit:
+        changes.append("assessment exclusions")
+    if not (
+        compact("repoPrivacyPromise = repoInfoPromise.then((info) => (info ? info.private : null));") in add
+        and compact("canFetchAudit = !options.bypassAudit && isAuditEnabled() && !!auditRepo;") in add
+        and compact("= canFetchAudit ? repoPrivacyPromise.then((isPrivate) => "
+                    "isPrivate === false ? fetchAuditData(auditRepo, auditSlugs) : null)") in add
+        and has_fields(audit, "new URLSearchParams(", "source", "skills: uniqueSlugs.join(',')")
+    ):
+        changes.append("confirmed-public assessment requests")
+    return changes
+
+
+def check_skills_cli(metadata_file: Path | None, timeout: int) -> dict[str, Any]:
+    expected = f">={skills.SKILLS_NODE_MINIMUM}"
+    try:
+        if metadata_file is not None:
+            payload = load_json_file(metadata_file)
+        else:
+            payload = fetch_json("https://registry.npmjs.org/skills/latest", timeout=timeout)
+        engines = payload.get("engines") if isinstance(payload, dict) else None
+        node = engines.get("node") if isinstance(engines, dict) else None
+        if not isinstance(node, str) or not node.strip():
+            raise runtime.DotAiError("Missing or invalid engines.node in npm metadata")
+    except runtime.DotAiError as exc:
+        return {"status": "FAIL", "message": f"Cannot verify skills@latest: {exc}"}
+
+    # Review any change in range shape rather than guessing npm semver equivalence.
+    node = " ".join(node.split())
+    message = f"skills@latest engines.node: {node}"
+    if node != expected:
+        message += f" (DotAi expects {expected}; review Node compatibility)"
+    report = {
+        "status": "OK" if node == expected else "DRIFT",
+        "expected": expected,
+        "node": node,
+        "message": message,
+    }
+    if metadata_file is not None:
+        return report
+
+    revision = payload.get("gitHead")
+    try:
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise runtime.DotAiError("Missing or invalid gitHead in npm metadata")
+        report["gitHead"] = revision
+        report["message"] += f"; source {revision}"
+        changes = _skills_policy_changes(revision, timeout)
+    except (runtime.DotAiError, UnicodeError) as exc:
+        report["status"] = "FAIL"
+        report["message"] += f"; cannot verify Skills CLI policy: {exc}"
+    else:
+        if changes:
+            report["status"] = "DRIFT"
+            report["message"] += "; review " + ", ".join(changes)
+        else:
+            report["message"] += "; telemetry and assessment checks match"
+    return report
+
+
 def _overall_status(statuses: list[str]) -> str:
     if "FAIL" in statuses:
         return "FAIL"
@@ -736,6 +926,13 @@ def render_human_report(report: dict[str, Any]) -> None:
         if not errors:
             terminal.say(f"  {terminal.badge('OK')} OMP installer and signing assets available; uv installer digest present")
 
+    for key, title in (("skills", "Skills CLI"), ("mcp", "OMP MCP Discovery")):
+        if key not in report:
+            continue
+        engine = report[key]
+        terminal.say(terminal.heading(title))
+        terminal.say(f"  {terminal.badge(engine['status'])} {engine['message']}")
+
 
 def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> None:
     lines = [f"## Upstream Drift Check: `{report['status']}`", ""]
@@ -770,7 +967,7 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
             for err in rtk_report["errors"]:
                 lines.append(f"- **FAIL**: {err}")
         elif rtk_report["outdated"]:
-            lines.append("- **New release digests for `stack.example.json`**:")
+            lines.append("- **New release digests for the selected RTK manifest**:")
             for target in RTK_LINUX_TARGETS:
                 digest = rtk_report["latestDigests"].get(target, "<missing>")
                 lines.append(f"  - `{target}`: `{digest}`")
@@ -782,6 +979,14 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
         lines.extend(f"- **FAIL**: {err}" for err in sources["errors"])
         lines.append("")
 
+    for key, title in (("skills", "Skills CLI"), ("mcp", "OMP MCP Discovery")):
+        if key not in report:
+            continue
+        engine = report[key]
+        lines.append(f"### {title} (`{engine['status']}`)")
+        lines.append(f"- {engine['message']}")
+        lines.append("")
+
     try:
         with summary_path.open("a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
@@ -791,8 +996,9 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verify DotAi routing recommendations and Linux package sources against upstream."
+        description="Verify OMP routing and MCP discovery, Linux package sources and Skills CLI compatibility."
     )
+    parser.add_argument("--check-mcp", action="store_true", help="Check upstream OMP user MCP discovery")
     parser.add_argument(
         "--check-routing",
         action="store_true",
@@ -801,7 +1007,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--check-rtk",
         action="store_true",
-        help="Check stack.example.json Linux RTK release recipe and SHA-256 digests against GitHub releases",
+        help="Check the Linux RTK release recipe and SHA-256 digests against GitHub releases",
     )
     parser.add_argument(
         "--check-bootstraps",
@@ -809,9 +1015,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Check upstream OMP and uv Linux bootstrap sources without running installers",
     )
     parser.add_argument(
+        "--check-skills",
+        action="store_true",
+        help="Check skills@latest Node.js requirements, telemetry opt-out and assessment behavior",
+    )
+    parser.add_argument("--skills-file", type=Path, help="Check only engines.node from saved npm metadata offline")
+    parser.add_argument(
         "--fail-on-outdated",
         action="store_true",
-        help="Exit nonzero when upstream publishes a newer RTK release than pinned",
+        help="Exit nonzero on upstream drift as well as check failures",
     )
     parser.add_argument(
         "--verify-tarballs",
@@ -826,8 +1038,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--manifest",
         type=Path,
-        default=manifests.EXAMPLE_MANIFEST,
-        help="Stack manifest to inspect for Linux RTK release recipe (default: stack.example.json)",
+        default=ROOT / "stack.rtk.json",
+        help="Stack manifest to inspect for Linux RTK release recipe (default: stack.rtk.json)",
     )
     parser.add_argument(
         "--routing",
@@ -873,7 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     terminal.configure_color("never" if args.json else args.color)
 
-    run_all = not (args.check_routing or args.check_rtk or args.check_bootstraps)
+    run_all = not (args.check_routing or args.check_rtk or args.check_bootstraps or args.check_skills or args.check_mcp)
 
     report: dict[str, Any] = {}
     statuses: list[str] = []
@@ -903,6 +1115,14 @@ def main(argv: list[str] | None = None) -> int:
         if run_all or args.check_bootstraps:
             report["bootstraps"] = check_bootstrap_sources(args.timeout)
             statuses.append(report["bootstraps"]["status"])
+
+        if run_all or args.check_skills:
+            report["skills"] = check_skills_cli(args.skills_file, args.timeout)
+            statuses.append(report["skills"]["status"])
+
+        if run_all or args.check_mcp:
+            report["mcp"] = check_mcp_discovery(args.timeout)
+            statuses.append(report["mcp"]["status"])
     except runtime.DotAiError as exc:
         if args.json:
             print(json.dumps({"status": "FAIL", "error": str(exc)}, indent=2))

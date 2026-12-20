@@ -209,6 +209,36 @@ class ConsistencyAndCachingTests(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(), before)
                 self.assertEqual(list(self.root.glob("stack.json.bak.*")), backups_before)
 
+    def test_mcp_instruction_policy_is_optional_and_strictly_boolean(self) -> None:
+        self.path.write_text(json.dumps(minimal_manifest()), encoding="utf-8")
+        for options, policy in (
+            (["--url", "https://example.test/mcp"], "false"),
+            (["--command", "local-tools"], "true"),
+            (["--url", "https://example.test/sse", "--transport", "sse"], "false"),
+            (["--url", "https://example.test/mcp"], None),
+        ):
+            with self.subTest(options=options), contextlib.redirect_stdout(io.StringIO()):
+                args = ["--manifest", str(self.path), "add", "mcp", "docs", *options]
+                if policy is not None:
+                    args.extend(["--instructions", policy])
+                self.assertEqual(cli.main(args), 0)
+                server = manifests.load_manifest(self.path)["mcp"]["servers"]["docs"]
+                if policy is None:
+                    self.assertNotIn("instructions", server)
+                else:
+                    self.assertIs(server["instructions"], policy == "true")
+
+        original = self.path.read_bytes()
+        backups = list(self.root.glob("stack.json.bak.*"))
+        for invalid in ("false", 0, 1, None, {}):
+            with self.subTest(invalid=invalid):
+                candidate = minimal_manifest()
+                candidate["mcp"]["servers"]["docs"] = {"command": "local-tools", "instructions": invalid}
+                with self.assertRaisesRegex(runtime.DotAiError, "docs.instructions"):
+                    manifests.write_manifest(self.path, candidate, backup=True)
+                self.assertEqual(self.path.read_bytes(), original)
+                self.assertEqual(list(self.root.glob("stack.json.bak.*")), backups)
+
     def test_add_mcp_supports_cwd_and_timeout_with_transport_validation(self) -> None:
         self.path.write_text(json.dumps(minimal_manifest()), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
