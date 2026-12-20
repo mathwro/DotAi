@@ -241,8 +241,14 @@ def describe_package_changes(before: list[dict[str, Any]], after: list[dict[str,
     return redact("\n".join(rows))
 
 
-def mcp_instruction_label(server: dict[str, Any]) -> str:
+def mcp_instruction_label(server: dict[str, Any] | None, previous: dict[str, Any] | None = None) -> str:
+    if server is None:
+        return ""
     if "instructions" not in server:
+        if previous is not None and "instructions" in previous:
+            return " (instructions removed from manifest; installed value unchanged)"
+        return ""
+    if previous is not None and previous.get("instructions") is server["instructions"]:
         return ""
     return " (instructions=true)" if server["instructions"] else " (instructions=false)"
 
@@ -257,7 +263,7 @@ def describe_mcp_changes(before: dict[str, dict[str, Any]], after: dict[str, dic
         action = "Add" if previous is None else "Remove" if current is None else "Update"
         active = current if current is not None else previous
         transport = active.get("type", "http" if "url" in active else "stdio")
-        rows.append(f"  {action} MCP server {name} ({transport}){mcp_instruction_label(active)}")
+        rows.append(f"  {action} MCP server {name} ({transport}){mcp_instruction_label(current, previous)}")
         if previous is not None and current is not None:
             fields = sorted(key for key in previous.keys() | current.keys() if previous.get(key) != current.get(key))
             rows.append(f"    changed fields: {', '.join(fields)}")

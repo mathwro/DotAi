@@ -582,6 +582,132 @@ class BaselineRecommendationTests(unittest.TestCase):
         self.assertIn("entire MCP entries", out.getvalue())
         self.assertEqual(manifests.load_manifest(self.path)["mcp"]["servers"]["docs"], desired)
 
+    def test_policy_review_blocks_personal_alias_but_not_a_separate_account(self) -> None:
+        remote = {"url": "https://docs.example.com/mcp"}
+        local = minimal_manifest(str(self.mcp_target))
+        example = minimal_manifest(str(self.mcp_target))
+        local["mcp"]["servers"] = {
+            "docs": {**remote, "timeout": 10},
+            "personal": {**remote, "type": "http", "instructions": True},
+            "work": {**remote, "headers": {"X-Key": "${WORK_KEY}"}},
+        }
+        example["mcp"]["servers"] = {name: {**remote, "instructions": False} for name in ("docs", "work")}
+        self.write_manifests(local, example)
+        old = {"docs": remote, "work": remote}
+        state.save_managed_stack_baseline(self.path, {"packages": [], "mcpServers": old, "ompExtensions": []})
+        command = ["--manifest", str(self.path), "recommendations"]
+        for args in ([], ["apply"]):
+            with mock.patch("builtins.input", return_value="a"), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main([*command, *args]), 0)
+            self.assertIn("docs: conflicting instructions with personal", out.getvalue())
+            self.assertNotIn("Update MCP server docs", out.getvalue())
+            self.assertIn("Update MCP server work", out.getvalue())
+        expected = dict(local["mcp"]["servers"])
+        expected["work"] = {**expected["work"], "instructions": False}
+        self.assertEqual(manifests.load_manifest(self.path)["mcp"]["servers"], expected)
+        self.assertEqual(state.managed_stack_baseline(self.path)["mcpServers"]["docs"], remote)
+
+    def test_partial_alias_selection_fails_before_any_write_in_either_order(self) -> None:
+        old = {"command": "docs", "instructions": True}
+        local = minimal_manifest(str(self.mcp_target))
+        example = minimal_manifest(str(self.mcp_target))
+        local["mcp"]["servers"] = dict.fromkeys(("first", "second"), old)
+        example["mcp"]["servers"] = dict.fromkeys(("first", "second"), {**old, "instructions": False})
+        self.write_manifests(local, example)
+        state.record_initialized_baseline(self.path)
+        original = self.path.read_bytes()
+        history = self.state_dir / "recommended-baseline.json"
+        previous = history.read_bytes()
+        command = ["--manifest", str(self.path), "recommendations", "apply"]
+        for answers in (["e", "y", "n"], ["e", "n", "y"]):
+            with (
+                mock.patch("builtins.input", side_effect=answers),
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as error,
+            ):
+                self.assertEqual(cli.main(command), 2)
+            self.assertIn("conflicting instructions", error.getvalue())
+            self.assertEqual(self.path.read_bytes(), original)
+            self.assertEqual(history.read_bytes(), previous)
+            self.assertFalse(list(self.root.glob("stack.json.bak.*")))
+        with mock.patch("builtins.input", return_value="a"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(command), 0)
+        self.assertEqual(manifests.load_manifest(self.path)["mcp"], example["mcp"])
+
+    def test_matching_moved_destinations_accept_policy_without_replacing_local_transport_or_auth(self) -> None:
+        old = {"remote": {"url": "https://old.example.com"}, "process": {"type": "stdio", "command": "old"}}
+        remote = {"url": "https://new.example.com"}
+        process = {"command": "launcher", "args": ["docs"], "cwd": "project"}
+        local = minimal_manifest(str(self.mcp_target))
+        local["mcp"]["servers"] = {
+            "remote": {**remote, "headers": {"X-Key": "${DOCS_KEY}"}},
+            "process": {**process, "type": "stdio", "env": {"TOKEN": "${DOCS_TOKEN}"}},
+        }
+        example = minimal_manifest(str(self.mcp_target))
+        example["mcp"]["servers"] = {
+            "remote": {**remote, "type": "http", "instructions": False},
+            "process": {**process, "instructions": False},
+        }
+        self.write_manifests(local, example)
+        state.save_managed_stack_baseline(self.path, {"packages": [], "mcpServers": old, "ompExtensions": []})
+        with mock.patch("builtins.input", return_value="a"), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["--manifest", str(self.path), "recommendations", "apply"]), 0)
+        self.assertNotIn("[DRIFT]", out.getvalue())
+        expected = {name: {**server, "instructions": False} for name, server in local["mcp"]["servers"].items()}
+        self.assertEqual(manifests.load_manifest(self.path)["mcp"]["servers"], expected)
+        self.assertEqual(state.managed_stack_baseline(self.path)["mcpServers"], example["mcp"]["servers"])
+
+    def test_manual_convergence_advances_only_tracked_fields_on_explicit_review(self) -> None:
+        remote = {"url": "https://docs.example.com"}
+        local = minimal_manifest(str(self.mcp_target))
+        example = minimal_manifest(str(self.mcp_target))
+        matched = {**remote, "timeout": 20}
+        local["mcp"]["servers"] = {"docs": {**matched, "headers": {"X-Key": "${DOCS_KEY}"}}}
+        example["mcp"]["servers"] = {"docs": matched}
+        self.write_manifests(local, example)
+        original = self.path.read_bytes()
+        state.save_managed_stack_baseline(self.path, {
+            "packages": [], "mcpServers": {"docs": {**remote, "timeout": 10}}, "ompExtensions": [],
+        })
+        history = self.state_dir / "recommended-baseline.json"
+        previous = history.read_bytes()
+        command = ["--manifest", str(self.path), "recommendations"]
+        with mock.patch("builtins.input", side_effect=[]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(command), 0)
+            self.assertEqual(history.read_bytes(), previous)
+            self.assertEqual(cli.main([*command, "apply"]), 0)
+            self.assertEqual(state.managed_stack_baseline(self.path)["mcpServers"], {"docs": matched})
+            self.assertEqual(self.path.read_bytes(), original)
+            self.assertFalse(list(self.root.glob("stack.json.bak.*")))
+        example["mcp"]["servers"]["docs"] = {**remote, "timeout": 30}
+        self.example_path.write_text(json.dumps(example), encoding="utf-8")
+        with mock.patch("builtins.input", return_value="a"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main([*command, "apply"]), 0)
+        self.assertEqual(manifests.load_manifest(self.path)["mcp"]["servers"]["docs"],
+                         {**local["mcp"]["servers"]["docs"], "timeout": 30})
+
+    def test_plan_and_review_annotate_only_policy_deltas(self) -> None:
+        old = {"docs": {"command": "docs", "timeout": 10}, "other": {"command": "other", "instructions": False}}
+        local = minimal_manifest(str(self.mcp_target))
+        local["mcp"]["servers"] = {**old, "docs": {**old["docs"], "instructions": True}}
+        example = minimal_manifest(str(self.mcp_target))
+        example["mcp"]["servers"] = {
+            "docs": {"command": "docs", "timeout": 30, "instructions": False},
+            "other": {"command": "other"},
+        }
+        self.write_manifests(local, example)
+        state.save_managed_stack_baseline(self.path, {"packages": [], "mcpServers": old, "ompExtensions": []})
+        self.mcp_target.parent.mkdir(parents=True)
+        installed = {**local["mcp"]["servers"], "docs": {"command": "docs", "instructions": True, "timeout": 5}}
+        self.mcp_target.write_text(json.dumps({"mcpServers": installed}), encoding="utf-8")
+        for action in ("recommendations", "plan"):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["--manifest", str(self.path), action]), 0)
+            self.assertIn("Update MCP server docs (stdio)", out.getvalue())
+            self.assertIn("docs (instructions): unresolved conflict", out.getvalue())
+            self.assertIn("other (stdio) (instructions removed from manifest", out.getvalue())
+            self.assertNotIn("instructions=true", out.getvalue())
+            self.assertNotIn("instructions=false", out.getvalue())
+
     def test_mcp_conflicts_survive_adopting_independent_fields(self) -> None:
         old = {"command": "docs", "timeout": 10, "enabled": True}
         custom = {**old, "env": {"TOKEN": "${DOCS_TOKEN}"}, "instructions": True}

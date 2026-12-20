@@ -121,6 +121,14 @@ def _same_connection(left: dict[str, Any], right: dict[str, Any]) -> bool:
     return all(left.get(key) == right.get(key) for key in (*inputs, "auth", "oauth"))
 
 
+def instruction_conflict(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return (
+        "instructions" in left and "instructions" in right
+        and left["instructions"] is not right["instructions"]
+        and _same_connection(left, right)
+    )
+
+
 def server_satisfies(found: dict[str, Any], required: dict[str, Any]) -> bool:
     if not server_identity_matches(found, required):
         return False
@@ -222,8 +230,7 @@ def sync_mcp(
                     runner.say(f"{terminal.badge('OK')} {name}{provider} in {path}")
             continue
         if "instructions" in required and any(
-            "instructions" in other and other["instructions"] is not required["instructions"]
-            and _same_connection(other, required)
+            instruction_conflict(required, other)
             for group in (selected, unselected_servers or {}) for other in group.values()
         ):
             conflicts.append(f"{name} (conflicting instructions)")
@@ -310,7 +317,7 @@ def sync_mcp(
         servers[alias] = updated
         if planned is not None:
             action = f"Update {name}" if name == alias else f"Update {alias} for {name}"
-            planned[alias] = action + terminal.mcp_instruction_label(required)
+            planned[alias] = action + terminal.mcp_instruction_label(updated, current if same_server else None)
         for index, (found_alias, _, path, section, _) in enumerate(discovered):
             if path == target and section == "mcpServers" and found_alias == alias:
                 discovered[index] = (alias, effective, target, "mcpServers", True)

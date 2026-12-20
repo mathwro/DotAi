@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 import shutil
 from . import manifest as manifests
+from . import mcp
 from . import omp as omp_config
 from . import runtime
 from . import skills as skill_manager
@@ -250,32 +251,51 @@ def _plan_keyed_section(
     return accepted, changes, conflicts
 
 
-def _merge_mcp_fields(
+def _mcp_field_changes(
     before: dict[str, Any], current: dict[str, Any], desired: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any], list[str], list[str]]:
-    """Return the proposal and its curated snapshot, keeping private fields out of state."""
+) -> tuple[set[str], set[str], set[str], set[str]]:
+    """Separate pending, already matched, personal and conflicting fields."""
     missing = object()
     fields = before.keys() | current.keys() | desired.keys()
-    local = {key for key in fields if current.get(key, missing) != before.get(key, missing)}
-    upstream = {key for key in fields if desired.get(key, missing) != before.get(key, missing)}
-    # Never carry credentials to another endpoint or apply policy to a different process.
-    identity = {"type", "url", "command", "args", "cwd"}
-    changed_identity = identity & (local | upstream)
-    if changed_identity:
-        return current, before, [], sorted(changed_identity)
+    different = {key for key in fields if current.get(key, missing) != desired.get(key, missing)}
+    if current.get("type", "http" if "url" in current else "stdio") == desired.get(
+        "type", "http" if "url" in desired else "stdio"
+    ):
+        different.discard("type")
+    # The local destination must already match; never move personal credentials.
+    destination = different & {"type", "url", "command", "args", "cwd"}
+    if destination:
+        return set(), set(), set(), destination
 
-    merged = dict(current)
-    snapshot = dict(before)
-    conflicts = []
-    for key in sorted(upstream):
-        if key in local and current.get(key, missing) != desired.get(key, missing):
-            conflicts.append(key)
-        elif key in desired:
-            merged[key] = snapshot[key] = desired[key]
+    upstream = {key for key in fields if desired.get(key, missing) != before.get(key, missing)}
+    local = {key for key in different if current.get(key, missing) != before.get(key, missing)}
+    pending = (upstream & different) - local
+    return pending, upstream - different, local - upstream, local & upstream
+
+
+def _copy_mcp_fields(base: dict[str, Any], desired: dict[str, Any], fields: set[str]) -> dict[str, Any]:
+    if not fields:
+        return base
+    result = dict(base)
+    for key in sorted(fields):
+        if key in desired:
+            result[key] = desired[key]
         else:
-            merged.pop(key, None)
-            snapshot.pop(key, None)
-    return merged, snapshot, sorted(local - upstream), conflicts
+            result.pop(key, None)
+    return result
+
+
+def _policy_conflicts(servers: dict[str, dict[str, Any]], changes: list[dict[str, Any]]) -> dict[str, str]:
+    blocked = {}
+    for change in changes:
+        if change["section"] != "mcpServers" or change["after"] is None:
+            continue
+        name = change["id"]
+        for alias, other in servers.items():
+            if alias != name and mcp.instruction_conflict(change["after"], other):
+                blocked[name] = f"MCP server {name}: conflicting instructions with {alias}"
+                break
+    return blocked
 
 
 def recommended_stack_plan(
@@ -337,20 +357,37 @@ def recommended_stack_plan(
             conflicts.append(label)
             continue
         current = local_servers[name]
-        merged, snapshot, custom, blocked = _merge_mcp_fields(
-            managed_servers[name], current, desired_servers[name],
-        )
+        desired = desired_servers[name]
+        pending, matched, custom, blocked = _mcp_field_changes(managed_servers[name], current, desired)
         if custom:
-            preserved.append(f"MCP server {name}: {', '.join(custom)}")
+            preserved.append(f"MCP server {name}: {', '.join(sorted(custom))}")
         if blocked:
-            conflicts.append(f"{label} ({', '.join(blocked)})")
-        if merged != current:
+            conflicts.append(f"{label} ({', '.join(sorted(blocked))})")
+        # Only curated fields belong in history, even if a different proposal is accepted.
+        accepted_mcp[name] = _copy_mcp_fields(managed_servers[name], desired, matched)
+        if pending:
             mcp_changes.append({
                 "section": section, "kind": "update", "id": name, "before": current,
-                "after": merged, "snapshot": snapshot,
+                "after": _copy_mcp_fields(current, desired, pending),
+                "snapshot": _copy_mcp_fields(accepted_mcp[name], desired, pending),
             })
-        else:
-            accepted_mcp[name] = snapshot
+
+    if mcp_changes:
+        proposed = dict(local_servers)
+        for change in mcp_changes:
+            if change["after"] is None:
+                proposed.pop(change["id"], None)
+            else:
+                proposed[change["id"]] = change["after"]
+        # Restoring a blocked update can reintroduce a policy another change relied on removing.
+        while blocked_aliases := _policy_conflicts(proposed, mcp_changes):
+            conflicts.extend(blocked_aliases.values())
+            mcp_changes = [c for c in mcp_changes if c["id"] not in blocked_aliases]
+            for name in blocked_aliases:
+                if name in local_servers:
+                    proposed[name] = local_servers[name]
+                else:
+                    proposed.pop(name)
 
     # Review existing servers in manifest order, then additions, just like the preview.
     if len(mcp_changes) > 1:
@@ -450,7 +487,8 @@ def _change_label(change: dict[str, Any]) -> str:
     if section == "mcpServers":
         server = change["after"] if change["after"] is not None else change["before"]
         transport = server.get("type", "http" if "url" in server else "stdio")
-        return f"MCP server {item_id} ({transport}){terminal.mcp_instruction_label(server)}"
+        policy = terminal.mcp_instruction_label(change["after"], change["before"])
+        return f"MCP server {item_id} ({transport}){policy}"
     return f"OMP extension {item_id}"
 
 
@@ -501,13 +539,25 @@ def review_recommended_stack(
         "mcpServers": baseline["mcpServers"],
         "ompExtensions": baseline["ompExtensions"],
     }
+
+    def unchanged_manifest() -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+        # An explicit review can confirm manually matched fields without a manifest write.
+        if not runner.dry_run and not during_update:
+            stored = app_state.managed_stack_baseline(manifest_path)
+            if stored is not None:
+                matched = {name: baseline["mcpServers"][name] for name in stored["mcpServers"]}
+                if matched != stored["mcpServers"]:
+                    app_state.save_managed_stack_baseline(manifest_path, {**stored, "mcpServers": matched})
+                    runner.say(f"{terminal.badge('OK')} Recorded matching MCP recommendations; manifest unchanged.")
+        return manifest, baseline["skills"], stack_only
+
     _show_local_choices(conflicts, preserved)
     if not changes:
         if conflicts:
             terminal.say("No changes to offer without resolving conflicts.")
         else:
             terminal.say(f"{terminal.badge('OK')} Recommended baseline: no pending changes")
-        return manifest, baseline["skills"], stack_only
+        return unchanged_manifest()
 
     if enforce and any(c["section"] == "mcpServers" and c["kind"] == "update" for c in changes):
         terminal.say("Enforcing replaces entire MCP entries, including personal headers and environment settings.")
@@ -561,9 +611,16 @@ def review_recommended_stack(
         runner.update_results.append(summary)
     if not selected and not kept:
         terminal.say(f"{terminal.badge('OK')} No recommended baseline changes applied.")
-        return manifest, baseline["skills"], stack_only
+        return unchanged_manifest()
 
     updated, accepted = apply_recommended_stack_changes(manifest, baseline, selected)
+    if len(selected) != len(changes):
+        blocked = _policy_conflicts(updated["mcp"]["servers"], selected)
+        if blocked:
+            raise runtime.DotAiError(
+                "No recommendations applied. " + "; ".join(blocked.values())
+                + ". Review the affected aliases together."
+            )
     # Keeping a retirement releases baseline ownership without touching the local entry.
     for change in kept:
         if change["section"] == "packages":

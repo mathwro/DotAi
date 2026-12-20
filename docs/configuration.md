@@ -57,6 +57,8 @@ Self-update requires a clean `stable` or `main` checkout with the official GitHu
 
 [Recommendation review](extending.md#adopt-curated-recommendations) can offer an instruction policy for a tracked server while keeping personal headers. `status` counts available recommendations separately from preserved MCP customizations and unresolved conflicts. A conflict calls for review, not a failed installation.
 
+`recommendations` and `plan` show `instructions=true` or `instructions=false` only for additions or policy changes. Removing the field stops managing the policy; it does not reset the installed setting.
+
 DotAi combines compatible timeout and instruction requirements for the same connection. For example, declaring `instructions: false` on one alias and `timeout: 30` on another can yield one provider with both settings. A later duplicate cannot satisfy a timeout or policy ignored by OMP. For this precedence check, URLs are literal (including trailing slashes), omitted headers differ from `{}`, and omitted stdio arguments differ from `[]`.
 
 New stacks pair `documentation-research` with `instructions: false` on Context7 and Microsoft Learn. The skill starts from repository evidence, then uses Context7 for version-sensitive third-party questions or Learn for Microsoft products. Tool descriptions remain visible and higher-priority rules can still require lookups.
