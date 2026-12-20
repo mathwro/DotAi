@@ -58,7 +58,7 @@ def skill_command(skill: dict[str, Any]) -> list[str]:
     wanted = skill.get("skills", ["*"])
     for name in wanted:
         command.extend(["--skill", name])
-    command.extend(["--copy", "--yes"])
+    command.extend(["--copy", "--yes", "--no-telemetry"])
     return command
 
 
@@ -175,8 +175,16 @@ def reconcile_skills(
             terminal.say(f"{terminal.badge('OK')} Skills from {skill['source']}: already installed")
             continue
         declared = skill.get("ompEnvironment", {})
-        previous = {name: runner.env.get(name) for name in declared}
-        runner.env.update(declared)
+        previous = {}
+        for name, value in declared.items():
+            key = name.upper() if runner.platform == "windows" else name
+            inherited = runner.env.get(key)
+            # Environment opt-outs also suppress assessment requests. Never undo one.
+            if (key in ("DISABLE_TELEMETRY", "DO_NOT_TRACK")
+                    and inherited and inherited.strip().lower() not in ("0", "false")):
+                continue
+            previous.setdefault(key, inherited)
+            runner.env[key] = value
         try:
             # A source can override PATH for its installer subprocess.
             if not runner.dry_run and checked_path != runner.env["PATH"]:

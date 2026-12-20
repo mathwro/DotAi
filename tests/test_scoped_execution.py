@@ -56,7 +56,7 @@ if tool == "pkg":
     sys.exit(2)
 
 if tool == "npx":
-    # args: --yes skills@latest add <source> --global --agent <agent> --skill <s1> ... --copy --yes
+    # Exercise the actual installer arguments, including the privacy boundary.
     if len(args) >= 4 and args[2] == "add":
         source = args[3]
         agent = args[args.index("--agent") + 1]
@@ -628,6 +628,9 @@ class ScopedExecutionTests(unittest.TestCase):
         self.assertEqual(len(cmds), 1)
         self.assertEqual(cmds[0]["tool"], "npx")
         self.assertIn("https://github.com/mathwro/Skills", cmds[0]["args"])
+        self.assertIn("--no-telemetry", cmds[0]["args"])
+        self.assertNotIn("--audit", cmds[0]["args"])
+        self.assertNotIn("--bypass-audit", cmds[0]["args"])
 
         env_bytes = self.env_target.read_bytes()
         self.assertEqual(

@@ -212,6 +212,21 @@ class SkillEnvironmentTests(unittest.TestCase):
                 self.assertEqual(runner.env["DISABLE_TELEMETRY"], inherited)
                 self.assertIn(b"DISABLE_TELEMETRY=1\n", self.target.read_bytes())
 
+    def test_installer_cannot_weaken_inherited_assessment_opt_out(self):
+        for key in ("DISABLE_TELEMETRY", "DO_NOT_TRACK"):
+            for platform, name, value in (("linux", key, "0"), ("windows", key.lower(), "false")):
+                with self.subTest(key=key, platform=platform):
+                    runner = runtime.Runner(platform)
+                    runner.env[key] = "1"
+                    def check_privacy(*_):
+                        self.assertEqual(runner.env[key], "1")
+                        if platform == "windows":
+                            self.assertNotIn(name, runner.env)
+                    with mock.patch.object(runner, "run", side_effect=check_privacy) as run:
+                        self.reconcile([self.selected(environment={name: value})], runner, update_skills=True)
+                        run.assert_called_once()
+                    self.assertEqual(runner.env[key], "1")
+
     def test_installer_failure_restores_defaults_and_preserves_unrelated_runner_changes(self):
         runner = runtime.Runner("linux")
         runner.env.pop("DISABLE_TELEMETRY", None)
