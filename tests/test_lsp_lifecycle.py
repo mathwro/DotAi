@@ -21,7 +21,8 @@ class LspLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.path = Path(temporary.name) / "stack.json"
+        # Expand Windows short names (RUNNER~1) so the command hint is copyable.
+        self.path = Path(temporary.name).resolve() / "stack.json"
         self.stack = {
             "version": 1, "packages": [], "skills": [], "plugins": [], "marketplaces": [],
             "mcp": {"target": "~/.omp/agent/mcp.json", "servers": {}},

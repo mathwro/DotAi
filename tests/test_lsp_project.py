@@ -21,7 +21,10 @@ def send(message):
     sys.stdout.buffer.flush()
 
 def location(name, line):
-    return {"uri": (Path.cwd() / name).as_uri(), "range": {"start": {"line": line, "character": 0}}}
+    uri = (Path.cwd() / name).as_uri()
+    if sys.platform == "win32" and sys.argv[1] == "encoded":
+        uri = "file:" + uri.removeprefix("file:").replace(":/", "%3A/" if line else "%3a/", 1)
+    return {"uri": uri, "range": {"start": {"line": line, "character": 0}}}
 
 while True:
     header = sys.stdin.buffer.readline()
@@ -49,7 +52,7 @@ while True:
         result = location("lib file.py", 0)
     elif method == "textDocument/references":
         assert not request["params"]["context"]["includeDeclaration"]
-        assert request["params"]["textDocument"]["uri"] == (Path.cwd() / "lib file.py").as_uri()
+        assert request["params"]["textDocument"]["uri"] == location("lib file.py", 0)["uri"]
         assert request["params"]["position"] == {"line": 0, "character": 0}
         result = [location("caller.py", 1)]
     else:
@@ -92,7 +95,7 @@ class ProjectTests(unittest.TestCase):
         metadata.write_text('{"version":"6.0.3"}')
         self.assertEqual(lsp_project.suggest({}, self.runner), 0)
         self.assertIn("--server typescript-language-server", str(self.messages))
-        self.assertNotIn("python", str(self.messages))
+        self.assertEqual({message.partition(":")[0] for message in self.messages}, {"json", "typescript"})
         metadata.unlink()
         self.assertEqual(lsp_project.typescript_server(self.root), "typescript-native")
         Path("package.json").write_text('{"dependencies":{"typescript":"^6 || ^7"}}')
@@ -146,6 +149,10 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.probe(definition="other.py:1"), 1)
         self.assertEqual(self.probe(reference="caller.py:1"), 1)
         self.assertEqual(self.probe(reference="lib file.py:2"), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows drive letters")
+    def test_stdio_accepts_percent_encoded_drive_colons(self):
+        self.assertEqual(self.probe(mode="encoded"), 0, self.messages)
 
     def test_yaml_override_blocks_direct_execution(self):
         Path(".lsp.yml").write_text("fixture:\\n  disabled: true\\n")

@@ -309,7 +309,11 @@ def _locations(result):
         uri = urlsplit(item.get('targetUri') or item['uri'])
         if uri.scheme != 'file' or uri.netloc not in ('', 'localhost'):
             continue
-        path = Path(url2pathname(uri.path))
+        path_part = uri.path
+        if os.name == 'nt':
+            # url2pathname recognizes a drive before percent-decoding the URL.
+            path_part = re.sub(r'^/([A-Za-z])%3[Aa]/', r'/\1:/', path_part)
+        path = Path(url2pathname(path_part))
         start = (item.get('targetSelectionRange') or item['range'])['start']
         if path.is_absolute() and type(start['line']) is int:
             locations.add((path.resolve(), start['line'] + 1))
