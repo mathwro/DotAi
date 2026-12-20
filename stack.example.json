@@ -50,6 +50,7 @@
     },
     {
       "name": "Oh My Pi",
+      "minimumVersion": "19.4.2",
       "check": ["omp", "--version"],
       "install": {
         "windows": [["scoop", "install", "oh-my-pi"]],

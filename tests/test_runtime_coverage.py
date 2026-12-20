@@ -892,6 +892,29 @@ class RuntimeCoverageTests(unittest.TestCase):
         prompt.assert_not_called()
         self.assertIn("execution policy", runner.failures[0])
 
+    def test_omp_apply_upgrades_only_unsupported_versions_before_configuring(self) -> None:
+        baseline = json.loads((ROOT / "stack.example.json").read_text(encoding="utf-8"))
+        package = next(pkg for pkg in baseline["packages"] if pkg["name"] == "Oh My Pi")
+        for version, upgrade in (("19.4.1", True), ("19.4.2", False), ("19.8.4", False), ("unknown", True)):
+            with self.subTest(version=version):
+                runner = runtime.Runner("ubuntu")
+                commands = []
+
+                def run(argv, **kwargs):
+                    if argv == ["omp", "--version"]:
+                        current = "19.4.2" if ["omp", "update"] in commands else version
+                        return subprocess.CompletedProcess(argv, 0, f"omp/{current}".encode(), b"")
+                    commands.append(argv)
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+
+                with mock.patch.object(subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+                    manifest = {"packages": [package]}
+                    self.assertEqual(health.print_status(manifest, runner, sections={"packages"}), not upgrade)
+                    packages.reconcile_packages(manifest, runner, "install")
+                self.assertEqual(runner.failures, [])
+                expected = [["omp", "update"]] if upgrade else []
+                self.assertEqual(commands, [*expected, ["omp", "config", "set", "secrets.enabled", "on"]])
+
     def test_baseline_manager_updates_never_retry_as_install(self) -> None:
         baseline = json.loads((ROOT / "stack.example.json").read_text(encoding="utf-8"))
         optional = json.loads((ROOT / "stack.rtk.json").read_text(encoding="utf-8"))
@@ -914,7 +937,8 @@ class RuntimeCoverageTests(unittest.TestCase):
 
                         def manager(argv, **kwargs):
                             if argv == package["check"]:
-                                return subprocess.CompletedProcess(argv, int(missing and not calls), b"1.0.0", b"")
+                                version = package.get("minimumVersion", "1.0.0").encode()
+                                return subprocess.CompletedProcess(argv, int(missing and not calls), version, b"")
                             if argv[1] in ("--version", "config", "init"):
                                 return subprocess.CompletedProcess(argv, 0, b"", b"")
                             calls.append(argv)

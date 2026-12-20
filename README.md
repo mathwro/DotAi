@@ -51,7 +51,7 @@ Run commands from the DotAi directory. In PowerShell, replace `./dotai.py` with 
 | Refresh only my declared stack | `./dotai.py update --stack-only` |
 | See what's new in the curated stack | `./dotai.py recommendations` |
 
-**Upgrading from v0.9.0?** Read the [staged migration guide](docs/configuration.md#upgrading-from-v090) before running `update`. Postpone recommendations during the upgrade so you can verify the new research skill before disabling server instructions. RTK is now optional.
+**Upgrading from v0.9.0?** Check the [Hide Secrets recipe before updating](docs/configuration.md#upgrading-from-v090). Accept only the Oh My Pi compatibility change during guided review. Verify the new research skill before disabling server instructions. RTK is now optional.
 
 **For routine maintenance, run `./dotai.py update`.** In a terminal, DotAi offers a newer published release, lets you accept all, some or none of its curated changes, then refreshes your stack and checks the result. No `git pull` needed.
 

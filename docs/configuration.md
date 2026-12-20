@@ -132,9 +132,14 @@ Updating DotAi does not replace `stack.json`. Some behavior changes even if you 
 - Skill operations now check for Node.js 22.20.0 or newer and working `npx`. Normal updates do not upgrade an existing dependency automatically.
 - Global MCP checks no longer count another tool’s home configuration, project-only entries or shadowed connections. Review newly missing servers before applying. DotAi does not import credentials from those files.
 
-### Upgrade DotAi first
+### Check Hide Secrets before updating
 
-Before running `./dotai.py update`, back up `stack.json`, OMP settings, MCP configuration and any edited skill copies. Accept the DotAi release upgrade. When the restarted command offers **curated changes**, choose `n` (none) to postpone adoption. This still refreshes your existing stack and can overwrite edited skills. To stop before that refresh, press Ctrl+C at the **guided** recommendation prompt instead. The completed DotAi upgrade stays installed.
+Back up `stack.json`, OMP settings, MCP configuration and any edited skill copies. Check the Oh My Pi `configure` step in `stack.json`. OMP 19.4.2 and newer reject `omp config set secrets.enabled true`. **Choosing `n` (none) still refreshes the stack**, including that command, and can overwrite edited skills.
+
+- **Guided upgrade with the tracked v0.9.0 recipe:** Run `./dotai.py update` in a terminal and accept the DotAi release upgrade. At the restarted command’s curated review, choose `e` (each). Accept only the Oh My Pi update and postpone all other changes. If you cannot confirm the replacement, press Ctrl+C during guided review to stop before refresh. The DotAi upgrade stays installed.
+- **Customized or untracked recipe, or review may be skipped:** [Correct the recipe manually](#omp-hide-secrets) before running `update`. If you already chose Ctrl+C, you can instead run `./dotai.py recommendations apply`, choose `e` and accept only the Oh My Pi update if offered. Preserve deliberate `auto`, `off` or unmanaged choices.
+
+If the old command already failed, OMP may already have upgraded. [Repair and verify just Oh My Pi](#omp-hide-secrets) before continuing. Do not retry the unchanged stack.
 
 ### Migrate in stages
 
@@ -156,7 +161,7 @@ Once your checkout has the new release, run `./dotai.py recommendations`. Check 
 
 ### Roll back the migration
 
-Restore the selections from **before the first review**, preserving later personal edits. Preview the forced refresh, then run it if the listed sources are correct:
+Restore the selections from **before the first review**, preserving later personal edits and the [compatible Hide Secrets recipe](#omp-hide-secrets) for your installed OMP. Preview the forced refresh, then run it if the listed sources are correct:
 
 ```sh
 ./dotai.py apply --only skills --update-skills --dry-run
@@ -209,9 +214,17 @@ The Pi extension is independent of RTK's optional Codex integration.
 
 The recommended recipe sets `secrets.enabled` to `on` during installation and updates. This requires [OMP 19.4.2](https://github.com/can1357/oh-my-pi/blob/v19.4.2/packages/coding-agent/src/secrets/settings.ts) or newer. `on` adds scanning for environment secrets, configured secrets and credential patterns to `auto`'s pasted and saved secret protection. `off` disables protection. This redacts supported content sent to model providers; it does not sandbox tools, extensions or MCP servers.
 
-If your recipe still passes `true`, update OMP first, then review `./dotai.py recommendations` and accept the Oh My Pi change with `./dotai.py recommendations apply`, or change just that argument to `on` in your own recipe. OMP can migrate a saved boolean, but the new CLI expects a mode when setting it. Run `./dotai.py apply --only packages` and then `./dotai.py doctor`.
+OMP can migrate a saved boolean, but its CLI expects a mode when setting it. For a legacy recipe, change the `true` argument to `on` and add `"minimumVersion": "19.4.2"` to the Oh My Pi package, preserving any higher minimum and unrelated customizations. Alternatively, [adopt the recommended package](#check-hide-secrets-before-updating). With this minimum, `apply` requests an update for an older or unparseable installed version before configuration.
 
-`doctor` checks the effective mode in the current OMP context against the selected platform's explicit `omp config set secrets.enabled` step. A legacy recipe or mismatched mode reports `DRIFT`; an unreadable or unsupported setting reports `FAIL`. Check for project or environment overrides if the effective mode differs. Removing the step leaves the setting unmanaged and skips this check.
+```sh
+./dotai.py plan --target "Oh My Pi"
+./dotai.py apply --target "Oh My Pi"
+./dotai.py doctor
+```
+
+Check the Oh My Pi package and Hide Secrets results; `doctor` also checks the rest of the stack. It compares the effective mode in the current OMP context with the last recognized array-form `omp config set secrets.enabled MODE` step for this platform, including `--json`. Shell strings and wrappers are not parsed. Without a recognized step there is no privacy diagnostic; check manually with `omp config get secrets.enabled --json` if needed.
+
+A legacy recipe or mismatched mode reports `DRIFT`; an unreadable or unsupported setting reports `FAIL`. Check for project or environment overrides if the effective mode differs.
 
 ## Optional Graphify
 
