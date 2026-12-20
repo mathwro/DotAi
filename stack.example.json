@@ -137,8 +137,8 @@
     {
       "source": "mathwro/Skills",
       "agent": "universal",
-      "skills": ["choosing-branch-structure", "finalize-branch", "pragmatic-testing", "pragmatic-debugging"],
-      "checkSkills": ["choosing-branch-structure", "finalize-branch", "pragmatic-testing", "pragmatic-debugging"]
+      "skills": ["choosing-branch-structure", "finalize-branch", "pragmatic-testing", "pragmatic-debugging", "documentation-research"],
+      "checkSkills": ["choosing-branch-structure", "finalize-branch", "pragmatic-testing", "pragmatic-debugging", "documentation-research"]
     },
     {
       "source": "emilkowalski/skills",
@@ -170,11 +170,13 @@
     "servers": {
       "context7": {
         "type": "http",
-        "url": "https://mcp.context7.com/mcp"
+        "url": "https://mcp.context7.com/mcp",
+        "instructions": false
       },
       "microsoft-learn": {
         "type": "http",
-        "url": "https://learn.microsoft.com/api/mcp"
+        "url": "https://learn.microsoft.com/api/mcp",
+        "instructions": false
       }
     }
   }

@@ -53,6 +53,18 @@ Use `update --stack-only` to skip both offers. Scoped updates (`--only` or `--ta
 
 Self-update requires a clean `stable` or `main` checkout with the official GitHub origin. DotAi does not stash, reset, change branches or merge divergent history. A failed accepted upgrade stops the run; resolve the Git issue or use `update --stack-only`. Guided review requires the current commit to match its release tag and be part of the locally fetched `origin/stable` history. A modified checkout, source archive or development branch can still refresh its declared stack.
 
+## MCP server instructions
+
+New stacks pair `documentation-research` with `instructions: false` on Context7 and Microsoft Learn. The skill starts from repository evidence, then uses Context7 for version-sensitive third-party questions or Learn for Microsoft products. Tool descriptions remain visible and higher-priority rules can still require lookups.
+
+For an existing stack, review `./dotai.py recommendations` and adopt the `mathwro/Skills` selection and both MCP entries together. Run `./dotai.py apply --only skills` before applying MCP changes. Adopting only the skill leaves existing server instructions in effect; adopting only the server changes removes those instructions without installing replacement guidance. To restore server guidance, explicitly set `instructions` to `true` and reconcile. Removing the field alone stops management without changing the installed value.
+
+For HTTP, SSE and stdio servers, `mcp.servers.<name>.instructions` controls whether OMP includes that server's own instructions in the prompt. Set it to the JSON boolean `false` to keep the tools without the instruction block, or `true` to require instructions explicitly. Omit the field to leave the provider's choice alone. [OMP defaults to including instructions](https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md#supported-server-fields) when its setting is absent. DotAi checks an explicit policy against an actual boolean, not a string or number.
+
+For a new server, use `./dotai.py add mcp docs --url https://example.com/mcp --instructions false`. For an existing customized server, edit just `instructions` in `stack.json` to retain other declared options; `add` replaces the whole manifest entry. Preview with `./dotai.py plan --only mcp`, then run `./dotai.py apply --only mcp` and start a new OMP session. This setting does not override higher-priority harness or project instructions.
+
+Equivalent requirements can share a provider. OMP uses the first enabled definition of an equivalent connection, so adding another alias with the opposite policy is not a workaround. Resolve conflicting declarations, disabled servers or ambiguous aliases before retrying. A scoped operation cannot take over a healthy alias used by an unselected requirement. Apply compatible changes together with `--only mcp`. DotAi keeps unrelated headers, environment references and authentication settings when updating a matching provider.
+
 ## Configuration safety
 
 DotAi updates configuration conservatively:

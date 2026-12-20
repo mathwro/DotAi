@@ -36,7 +36,7 @@ python dotai.py status
 
 - **Tools:** Oh My Pi, RTK, Graphify, GitHub CLI, Node.js, uv and curl. [Project graph generation](docs/configuration.md#optional-graphify) is opt-in.
 - **Skills:** [development workflow](docs/extending.md#development-workflow), review, planning and web development. The branch skill calls for verified local commits unless you ask to leave changes uncommitted. Publishing requires separate approval.
-- **Documentation servers:** Context7 and Microsoft Learn via MCP.
+- **Documentation:** `documentation-research` guides when to use Context7 and Microsoft Learn. Their tools stay available without [server-provided instructions](docs/configuration.md#mcp-server-instructions).
 
 ## Everyday use
 
