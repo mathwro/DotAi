@@ -276,7 +276,10 @@ def _send(proc, **message):
 
 
 def _request(proc, number, method, params):
-    _send(proc, id=number, method=method, params=params)
+    if params is None:
+        _send(proc, id=number, method=method)
+    else:
+        _send(proc, id=number, method=method, params=params)
     while True:
         length = 0
         while (line := proc.stdout.readline(8192)) != b'\r\n':
@@ -314,14 +317,26 @@ def _locations(result):
 
 
 def _navigate(proc, root, document, position):
-    _request(proc, 1, 'initialize', {
+    # The TS wrapper's syntax-only startup server resolves imports to local aliases.
+    wrapper = Path(proc.args[0]).stem == 'typescript-language-server'
+    initialize = {
         'processId': os.getpid(), 'rootUri': root.as_uri(), 'capabilities': {},
         'workspaceFolders': [{'uri': root.as_uri(), 'name': root.name}],
-    })
+    }
+    if wrapper:
+        initialize['initializationOptions'] = {'tsserver': {'useSyntaxServer': 'never'}}
+    _request(proc, 1, 'initialize', initialize)
     _send(proc, method='initialized', params={})
     _send(proc, method='textDocument/didOpen', params={'textDocument': document})
     params = {'textDocument': {'uri': document['uri']}, 'position': position}
     definitions = _request(proc, 2, 'textDocument/definition', params)
+    # Some servers exclude the queried occurrence. The TS wrapper instead
+    # requires the references request to target the open document.
+    locations = definitions if isinstance(definitions, list) else [definitions]
+    if not wrapper and len(locations) == 1 and locations[0]:
+        location = locations[0]
+        params = {'textDocument': {'uri': location.get('targetUri') or location['uri']},
+                  'position': (location.get('targetSelectionRange') or location['range'])['start']}
     references = _request(proc, 3, 'textDocument/references', {**params, 'context': {'includeDeclaration': False}})
     _request(proc, 4, 'shutdown', None)
     _send(proc, method='exit')

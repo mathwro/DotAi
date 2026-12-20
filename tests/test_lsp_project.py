@@ -49,9 +49,12 @@ while True:
         result = location("lib file.py", 0)
     elif method == "textDocument/references":
         assert not request["params"]["context"]["includeDeclaration"]
+        assert request["params"]["textDocument"]["uri"] == (Path.cwd() / "lib file.py").as_uri()
+        assert request["params"]["position"] == {"line": 0, "character": 0}
         result = [location("caller.py", 1)]
     else:
         assert method == "shutdown"
+        assert "params" not in request
         result = None
     send({"id": request["id"], "result": result})
 '''

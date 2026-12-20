@@ -119,6 +119,12 @@ Routing behavior tests use the shared synthetic catalog in `tests/test_dotai.py`
 
 Release-notice tests use explicit synthetic current and available versions, including numeric ordering, equal/older releases, and network failures. Keep these behavioral fixtures independent of `dotai_app/releases.py`'s release version and exact notice wording; verify a release's real version with `./dotai.py version` before tagging it.
 
+### Live language server checks
+
+**LSP integration** runs ty, native TypeScript, Bash and Marksman on LSP-related pull requests across Ubuntu, Windows and macOS. Tuesday at 06:27 UTC and **Run workflow** exercise every catalog server on those runners and an Arch Linux container. Ubuntu does not verify native WSL integration. The workflow reports failures independently of release publishing.
+
+Run `python scripts/check_lsp.py` (smoke) or `python scripts/check_lsp.py --full` **only on disposable machines** with the workflow prerequisites. Temporary manifests, projects and profiles isolate DotAi settings, but system package managers can install or upgrade real tools. Each server goes through selection, health, repeated installation, update and removal from management. Known-answer navigation tests use direct stdio, not OMP or a model provider.
+
 ### Publishing a release
 
 From **Actions → Prepare release → Run workflow**, select `main` and **patch** for fixes or recommendation updates, **minor** for new functionality or pre-1.0 breaking changes, or **major** for a major milestone or stable breaking change. Include migration instructions for changed commands. Prepare only one release at a time; keep other changes off `main` until it merges so the notes cover the release.
