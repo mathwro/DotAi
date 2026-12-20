@@ -252,6 +252,7 @@ class BaselineRecommendationTests(unittest.TestCase):
         self.assertIn("url", text)
         self.assertIn("Add MCP server local-stdio (stdio)", text)
         self.assertIn("Remove OMP extension ~/old-ext.ts", text)
+        self.assertIn("does not unregister", text)
         self.assertIn("Add OMP extension ~/.pi/agent/extensions/rtk.ts", text)
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), local)
         self.assertEqual(list(self.root.glob("stack.json.bak.*")), [])

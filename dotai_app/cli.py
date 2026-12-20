@@ -80,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
         "Manage your stack", "apply", "Install missing tools and synchronize your stack",
         description="Apply stack.json, creating it from the curated example on first use.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=f"Examples:\n  {invocation} apply --only skills\n  {invocation} apply --target RTK",
+        epilog=f"Examples:\n  {invocation} apply --only skills\n  {invocation} apply --target Graphify",
     )
     status = register("Check your setup", "status", "Check installed tools and configured integrations")
     register("Check your setup", "doctor", "Diagnose problems and missing prerequisites")

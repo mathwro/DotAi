@@ -106,9 +106,9 @@ On Ubuntu, Arch and WSL, the baseline follows stable releases without pinning ap
 
 - **OMP:** DotAi runs the `omp.sh/install` script only if it matches `scripts/install.sh` from the official GitHub repository byte for byte. The installer then verifies OMP's signed release manifest and binary. Updates use `omp update`.
 - **uv:** DotAi downloads `uv-installer.sh` for GitHub's latest stable release and checks its SHA-256 against that release's asset metadata before running it. Updates use `uv self update` with `--include-dependencies` on the DotAi command.
-- **RTK:** Install and update resolve the latest GitHub release once and fetch both `checksums.txt` and the Linux archive (`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-gnu`) from that tag. DotAi checks the archive's SHA-256 before extraction or replacement. Updates skip the download when the installed version is current or newer.
+- **[Optional RTK](#optional-rtk):** Install and update resolve the latest GitHub release once and fetch both `checksums.txt` and the Linux archive (`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-gnu`) from that tag. DotAi checks the archive's SHA-256 before extraction or replacement. Updates skip the download when the installed version is current or newer.
 
-These checks trust the upstream publishers and GitHub. If a download or verification fails, the affected installer stops; retry after any release rollout or GitHub API rate limit clears. No GitHub login is needed. To review and adopt these changes in an existing `stack.json`, run `./dotai.py recommendations apply --enforce`.
+These checks trust the upstream publishers and GitHub. If a download or verification fails, the affected installer stops; retry after any release rollout or GitHub API rate limit clears. No GitHub login is needed. Review baseline changes with `./dotai.py recommendations` before adopting them; optional recipes are separate.
 
 ## Skills CLI prerequisites
 
@@ -118,11 +118,35 @@ DotAi uses Scoop's `nodejs-lts` on Windows, Homebrew's `node` on macOS, and `nod
 
 A failed prerequisite blocks the Skills CLI, not unrelated integrations. Once the runtime is available, repeat the failed command with the original manifest and scope. For a missed initial install, use `./dotai.py apply --only skills`.
 
+### Installer privacy and security assessments
+
+DotAi passes `--no-telemetry` to Skills CLI installs and refreshes, including for existing manifests. This disables CLI usage reporting, not network access. Downloads and optional security assessments can still send public source and skill identifiers. To suppress ordinary assessment requests too, set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` in the environment running DotAi. DotAi respects inherited opt-outs and does not force assessments. Modern Web Guidance's separate runtime opt-out also applies to its installer.
+
+Assessments are advisory. Automatic confirmation does not block flagged installations, and normal output may hide warnings. A successful install is not a security verdict or proof the downloaded revision was assessed. Review the source and its executable helpers before trusting a new skill.
+
+## Optional RTK
+
+New stacks rely on OMP's native shell output handling. RTK can shorten verbose output, but automatic rewriting adds overhead and may omit details such as diff lines or passing test names. RTK can also keep local command history and recall data.
+
+**Opt in:** With OMP installed, back up `stack.json` and copy the `RTK` package object from [stack.rtk.json](../stack.rtk.json) into `packages` once. For the CLI alone, omit its `configure` field. For automatic rewriting, keep `configure` and append the supplied path to `ompExtensions` without replacing other entries. Keep curl available on Linux. Do not replace your entire manifest with this recipe.
+
+```sh
+./dotai.py validate
+./dotai.py plan --target RTK
+./dotai.py apply --target RTK
+```
+
+For automatic rewriting, also run `./dotai.py apply --only extensions`, restart OMP, then check `./dotai.py status --only extensions`. For CLI-only use, explicitly prefix commands such as `rtk git status`. Optional recipes are not refreshed by baseline recommendations; compare the linked recipe when upgrading.
+
+**Existing installations:** Pulling does not disable RTK. Review `./dotai.py recommendations` and decline both removals to keep the integration. To stop managing it, accept both removals together, or remove both declarations manually if customized or untracked. For CLI-only use, retain the package without `configure` and remove the extension declaration.
+
+**Turning off rewriting requires a separate step.** Removing declarations does not unregister an existing extension. Back up the global OMP configuration and Pi source. Remove only `~/.pi/agent/extensions/rtk.ts` (or its expanded equivalent) from OMP's global `extensions` list, preserving other entries. Restart OMP and check `omp config get extensions --json`. Leave independent Pi use, the binary and history alone unless you separately choose to remove them. To restore, reinstate the saved selections and Pi source, then repeat the relevant apply steps above. Reinitialization generates the current extension, not necessarily the old bytes.
+
 ## Managed OMP extensions
 
-RTK 0.43 or newer is configured through `rtk init -g --agent pi`. This creates `~/.pi/agent/extensions/rtk.ts`, which DotAi appends to OMP's global extensions without removing user-configured entries. Restart OMP after the first installation; `./dotai.py status` verifies both registration and source availability.
+The optional RTK integration configures RTK 0.43 or newer through `rtk init -g --agent pi`. This creates `~/.pi/agent/extensions/rtk.ts`, which DotAi appends to OMP's global extensions without removing user-configured entries. Status verifies both registration and source availability.
 
-The manifest declares RTK's `minimumVersion` as `0.43`. Package checks compare the command's reported `major.minor[.patch]` version from stdout or stderr; an older installed binary is upgraded, while a missing binary is installed. Status does not silently accept an unsupported or unparseable RTK. Other packages may declare the same optional constraint.
+The optional recipe declares RTK's `minimumVersion` as `0.43`. Package checks compare the command's reported `major.minor[.patch]` version from stdout or stderr; an older installed binary is upgraded, while a missing binary is installed. Status does not silently accept an unsupported or unparseable RTK. Other packages may declare the same optional constraint.
 
 For packages with `updateGroup: "dependency"`, normal `update` leaves a present binary unchanged unless `--include-dependencies` is supplied, even when its version is below `minimumVersion` or cannot be parsed. This opt-in takes precedence over minimum-version upgrades during updates; missing dependencies are still installed. A skipped dependency with an unresolved minimum-version check remains unhealthy and causes reconciliation verification to fail. `apply` still upgrades present packages below their minimum, and normal updates still upgrade core packages.
 

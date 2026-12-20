@@ -233,7 +233,8 @@ def describe_package_changes(before: list[dict[str, Any]], after: list[dict[str,
         if previous == current:
             continue
         action = "Add" if previous is None else "Remove" if current is None else "Update"
-        rows.append(f"  {action} package {name}")
+        note = " (manifest only; does not uninstall)" if current is None else ""
+        rows.append(f"  {action} package {name}{note}")
         if previous is not None and current is not None:
             fields = sorted(key for key in previous.keys() | current.keys() if previous.get(key) != current.get(key))
             rows.append(f"    changed fields: {', '.join(fields)}")
@@ -270,7 +271,7 @@ def describe_extension_changes(before: list[str], after: list[str]) -> str:
     rows: list[str] = []
     for item in dict.fromkeys([*before, *after]):
         if item in old_set and item not in new_set:
-            rows.append(f"  Remove OMP extension {item}")
+            rows.append(f"  Remove OMP extension {item} (manifest only; does not unregister or delete)")
         elif item in new_set and item not in old_set:
             rows.append(f"  Add OMP extension {item}")
     return redact("\n".join(rows))

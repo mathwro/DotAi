@@ -3449,9 +3449,7 @@ class DotAiTests(unittest.TestCase):
         self.assertIn("other 0.50.0", report)
 
     def test_rtk_status_checks_minimum_version_on_supported_platforms(self) -> None:
-        manifest = manifests.load_manifest(ROOT / "stack.example.json")
-        manifest["packages"] = [next(package for package in manifest["packages"] if package["name"] == "RTK")]
-        manifest["skills"] = []
+        manifest = manifests.load_manifest(ROOT / "stack.rtk.json")
         manifest["ompExtensions"] = []
         for platform in ("windows", "macos", "ubuntu", "wsl", "arch"):
             for version, expected in (("rtk 0.42.9", False), ("rtk 0.43.0", True), ("rtk 0.50.0", True)):
@@ -3473,8 +3471,7 @@ class DotAiTests(unittest.TestCase):
                         self.assertIn("update --only packages --target RTK", output.getvalue())
 
     def test_rtk_old_version_updates_while_missing_binary_installs(self) -> None:
-        manifest = manifests.load_manifest(ROOT / "stack.example.json")
-        manifest["packages"] = [next(package for package in manifest["packages"] if package["name"] == "RTK")]
+        manifest = manifests.load_manifest(ROOT / "stack.rtk.json")
         for platform in ("windows", "macos", "ubuntu", "wsl", "arch"):
             for version, returncode, operation in (
                 ("rtk 0.42.9", 0, "Check/update RTK"),
@@ -3493,8 +3490,7 @@ class DotAiTests(unittest.TestCase):
                     self.assertIn(operation, output.getvalue())
 
     def test_install_upgrades_present_rtk_below_minimum(self) -> None:
-        manifest = manifests.load_manifest(ROOT / "stack.example.json")
-        manifest["packages"] = [next(package for package in manifest["packages"] if package["name"] == "RTK")]
+        manifest = manifests.load_manifest(ROOT / "stack.rtk.json")
         for platform in ("windows", "macos", "ubuntu", "wsl", "arch"):
             with self.subTest(platform=platform):
                 runner = runtime.Runner(platform, dry_run=True)
