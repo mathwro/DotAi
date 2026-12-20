@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from dotai_app import manifest as manifests
+from dotai_app import mcp
 from dotai_app import releases
 from dotai_app import routing as model_routing
 from dotai_app import runtime
@@ -712,10 +713,7 @@ def _mcp_activation_changes(source: str, helpers: str, config: str) -> list[str]
     changes = []
     platforms = re.search(r"constMCP_PLATFORMS[^=]*=\{([^}]*)\}", helpers)
     if not (
-        platforms and set(platforms[1].rstrip(",").split(",")) == {
-            f"{os}:true" for os in ("aix", "android", "cygwin", "darwin", "freebsd", "haiku",
-                                    "linux", "netbsd", "openbsd", "sunos", "win32")
-        }
+        platforms and set(platforms[1].rstrip(",").split(",")) == {f"{name}:true" for name in mcp.NATIVE_PLATFORMS}
         and "if(!Array.isArray(value)||!value.every(entry=>typeofentry==='string'&&Object.hasOwn(MCP_PLATFORMS,entry)))"
             "{returnundefined;}returnvalueasNodeJS.Platform[];" in helpers
         and "constplatforms=parseMcpPlatforms(serverConfig.platforms);" in source
@@ -739,13 +737,16 @@ def _mcp_activation_changes(source: str, helpers: str, config: str) -> list[str]
 
     suppress = config.partition("constsuppressServer=")[2].partition("constresult=")[0]
     guard = (
+        "if(server.name===options?.activate)returnfalse;"
         "if(!isMcpServerEnabled(server.name,server,overrideLists))returntrue;"
         "constforced=overrideLists.enabledServers.has(server.name);"
         "if(!forced&&server.platforms&&!server.platforms.includes(process.platform)){"
     )
+    before, matched, after = suppress.partition(guard)
+    platform_block = after.partition("if(!transformContext")[0]
     if not (
-        guard in suppress
-        and suppress.partition(guard)[2].partition("if(!transformContext")[0].endswith("returntrue;}")
+        matched and "return" not in before
+        and platform_block.partition("return")[1:] == ("return", "true;}")
         and re.search(r"loadCapability<MCPServer>\(mcpCapability\.id,\{[^}]*suppress:suppressServer[,}]", config)
     ):
         changes.append("platforms suppression and enabledServers override")
