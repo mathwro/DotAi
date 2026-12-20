@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import copy
 import os
 from pathlib import Path
+import re
 
 from . import lsp_catalog, lsp_config, lsp_project, manifest, packages, runtime, terminal
 
@@ -30,11 +31,16 @@ def _tool_runner(runner: runtime.Runner) -> runtime.Runner:
 
 def _prerequisites(package: dict, runner: runtime.Runner) -> list[str]:
     missing = [name for name in package.get('requires', []) if not runner.tool_path(name)]
-    for key, binary, flag in (('minimumNode', 'node', '--version'), ('minimumDotnet', 'dotnet', '--version'),
-                              ('minimumJava', 'java', '-version')):
+    # Java feature releases can have one to four components, unlike package semver.
+    if 'minimumJava' in package and 'java' not in missing:
+        minimum = package['minimumJava']
+        version = re.search(r'(?m)^(?:openjdk|java) (\d+)(?:[.\s+]|$)', runner.output(['java', '--version']))
+        if not version or int(version[1]) < minimum:
+            missing.append(f'java >= {minimum}')
+    for key, binary in (('minimumNode', 'node'), ('minimumDotnet', 'dotnet')):
         minimum = package.get(key)
         if minimum and binary not in missing:
-            ok, _ = packages.package_version_check({'minimumVersion': minimum}, runner, [binary, flag])
+            ok, _ = packages.package_version_check({'minimumVersion': minimum}, runner, [binary, '--version'])
             if not ok:
                 missing.append(f'{binary} >= {minimum}')
     return missing

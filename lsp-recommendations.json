@@ -138,7 +138,7 @@
         "ubuntu": ["if [ \"$(id -u)\" -eq 0 ]; then apt-get update && apt-get install -y clangd; else sudo apt-get update && sudo apt-get install -y clangd; fi"]
       },
       "update": {
-        "windows": [["scoop", "update", "llvm"]], "macos": [["brew", "upgrade", "llvm"]],
+        "windows": [["scoop", "update", "llvm"]], "macos": [["brew", "install", "llvm"]],
         "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm clang; else sudo pacman -S --needed --noconfirm clang; fi"],
         "ubuntu": ["if [ \"$(id -u)\" -eq 0 ]; then apt-get install -y clangd; else sudo apt-get install -y clangd; fi"]
       }
@@ -161,7 +161,7 @@
       "release": {"github": "OmniSharp/omnisharp-roslyn", "asset": "omnisharp-{os}-{arch}.tar.gz", "entry": "OmniSharp"}
     },
     "jdtls": {
-      "requires": ["java"], "minimumJava": "25.0",
+      "requires": ["java"], "minimumJava": 25,
       "install": {
         "windows": [["scoop", "install", "jdtls"]], "macos": [["brew", "install", "jdtls"]],
         "linux": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "jdtls", "{home}"]]

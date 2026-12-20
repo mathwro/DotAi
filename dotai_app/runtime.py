@@ -282,6 +282,7 @@ class Runner:
             result = subprocess.run(
                 self.argv(command),
                 env=self.env,
+                cwd=self.cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,

@@ -41,6 +41,15 @@ class LspLifecycleTests(unittest.TestCase):
             code = cli.main(["--manifest", str(self.path), *args])
         return code, output.getvalue()
 
+    def test_java_feature_version_accepts_security_patch_components(self):
+        runner = runtime.Runner('ubuntu')
+        package = {'requires': ['java'], 'minimumJava': 25}
+        for output, healthy in [('openjdk 27.0.1.1 2026-11-17', True), ('java 25 2025-09-16', True),
+                                ('openjdk 24.0.2', False), ('unknown', False)]:
+            with self.subTest(output=output), mock.patch.object(runner, 'tool_path', return_value='java'), \
+                    mock.patch.object(runner, 'output', return_value=output):
+                self.assertEqual(not lsp._prerequisites(package, runner), healthy)
+
     def test_legacy_manifest_opts_out_but_invalid_selections_fail_validation(self) -> None:
         del self.stack["lsp"]
         self.assertNotIn("lsp", manifest.validate_manifest(self.stack))

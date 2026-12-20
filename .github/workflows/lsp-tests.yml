@@ -91,6 +91,8 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed git python uv nodejs npm go rustup dotnet-sdk jdk-openjdk
           rustup default stable
+          # Non-login shells do not source Arch's /etc/profile.d/rustup.sh.
+          echo /usr/lib/rustup/bin >> "$GITHUB_PATH"
           echo "RUSTUP_HOME=$HOME/.rustup" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:

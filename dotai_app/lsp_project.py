@@ -392,6 +392,10 @@ def _probe(argv, runner, root, document, position):
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except PermissionError:
+                # macOS can deny signaling an exited group during child teardown.
+                if proc.poll() is None:
+                    raise
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=3)
@@ -439,8 +443,10 @@ def test(selections, runner, file: Path, line: int, symbol: str, definition: str
             raise ValueError('Expected cross-file reference was not returned.')
         runner.say('Matched definition and requested cross-file reference; other references not verified.')
         return 0
-    except (OSError, subprocess.TimeoutExpired):
-        runner.say('Could not read the file or start/stop the language server. Check executable and permissions.')
+    except OSError as exc:
+        runner.say(f'Could not read the file or start/stop the language server: {exc.strerror} (errno {exc.errno}).')
+    except subprocess.TimeoutExpired:
+        runner.say('Timed out stopping the language server.')
     except ValueError as exc:
         runner.say(f'Navigation failed: {exc}')
     return 1
