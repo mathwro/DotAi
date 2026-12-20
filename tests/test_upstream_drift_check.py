@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest import mock
 
@@ -1118,6 +1119,57 @@ class UpstreamDriftCheckTests(unittest.TestCase):
                 code, out, _ = self.run_cli("--check-skills", "--json")
                 self.assertEqual(code, 1)
                 self.assertEqual(json.loads(out)["skills"]["status"], "FAIL")
+
+    def test_interrupted_catalog_download_does_not_skip_offline_skills_check(self) -> None:
+        self.write_json(self.routing_path, make_routing_recommendations())
+        metadata = self.write_json(self.root / "skills.json", {"engines": {"node": ">=1.0.0"}})
+        with mock.patch.object(check_upstream.urlrequest, "urlopen") as request:
+            request.return_value.__enter__.return_value.read.side_effect = IncompleteRead(b"partial")
+            code, out, _ = self.run_cli(
+                "--check-routing", "--routing", str(self.routing_path), "--check-skills", "--skills-file", str(metadata), "--json",
+            )
+        report = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual(report["status"], "FAIL")
+        self.assertEqual(report["routing"]["status"], "FAIL")
+        self.assertEqual(report["skills"]["status"], "DRIFT")
+
+    def test_catalog_and_release_outages_preserve_other_checks_and_summary(self) -> None:
+        self.write_json(self.routing_path, make_routing_recommendations())
+        self.write_json(self.manifest_path, make_manifest())
+        sources = self.bootstrap_sources()
+        summary = self.root / "summary.md"
+
+        def fetch(url, **_):
+            if url not in sources:
+                raise check_upstream.runtime.DotAiError(f"offline: {url}")
+            return sources[url]
+
+        args = ("--routing", str(self.routing_path), "--manifest", str(self.manifest_path))
+        with mock.patch.object(check_upstream, "fetch_bytes", side_effect=fetch):
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                code, out, err = self.run_cli(*args, "--json")
+            self.assertEqual((code, err), (1, ""))
+            report = json.loads(out)
+            self.assertEqual(report["status"], "FAIL")
+            for key in ("routing", "rtk"):
+                self.assertEqual(report[key]["status"], "FAIL")
+                self.assertIn("offline", report[key]["error"])
+            for key in ("bootstraps", "skills", "mcp", "reviewers"):
+                self.assertEqual(report[key]["status"], "OK")
+            text = summary.read_text(encoding="utf-8")
+            self.assertIn("OMP Routing Catalog (`FAIL`)", text)
+            self.assertIn("Linux RTK Release (`FAIL`)", text)
+            self.assertIn("offline", text)
+            self.assertIn("OMP Reviewers (`OK`)", text)
+
+            sources[OMP_SRC + "task/agents.ts"] = b"const EMBEDDED_AGENT_DEFS = [];"
+            code, out, err = self.run_cli(*args, "--check-rtk", "--check-reviewers")
+            self.assertEqual(code, 1)
+            self.assertIn("offline", err)
+            self.assertIn("[DRIFT]", out)
+            self.assertIn("reviewer registration", out)
+            self.assertNotIn("OMP Routing Catalog", out + err)
 
     def test_combined_json_output_and_github_headers_honor_tokens(self) -> None:
         sources = self.bootstrap_sources()

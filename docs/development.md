@@ -122,6 +122,8 @@ Merge the same-repository `release/vX.Y.Z` PR into `main` using a merge commit o
 
 ### Upstream drift check
 
+With no selectors, the weekly command runs every check. Combine `--check-*` flags to run a subset. If a source is unavailable, the other checks still run and appear in the terminal, JSON report and GitHub summary. Any `FAIL` takes precedence over `DRIFT` and exits `1`.
+
 `rtk python3 scripts/check_upstream.py --check-reviewers` checks OMP `main` for the bundled [reviewer](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/prompts/agents/reviewer.md) and [security-reviewer](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/prompts/agents/security-reviewer.md) used by `finalize-branch`. The weekly workflow includes it. It reads public sources only; it does not run OMP, inspect profiles, call models or change routing.
 
 - Check registration, required names and descriptions, patch vs assigned-repository scope, and how the [executor](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/task/executor.ts) expands tools and enforces delegation limits. The ordinary reviewer has Bash with read-only instructions and may delegate to `scout` if depth permits. The security reviewer has no built-in shell or child delegation. Both inherit the parent's [MCP scope](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/mcp/server-scope.ts) unless restricted further. Instructions are not a sandbox.

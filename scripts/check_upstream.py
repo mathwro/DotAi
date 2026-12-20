@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib import error as urlerror
@@ -83,11 +84,8 @@ def github_request_headers(url: str, *, accept_json: bool = False) -> dict[str, 
 
 
 def fetch_bytes(url: str, *, timeout: int = 20, accept_json: bool = False) -> bytes:
-    request = urlrequest.Request(
-        url,
-        headers=github_request_headers(url, accept_json=accept_json),
-    )
     try:
+        request = urlrequest.Request(url, headers=github_request_headers(url, accept_json=accept_json))
         with urlrequest.urlopen(request, timeout=timeout) as response:
             return response.read()
     except urlerror.HTTPError as exc:
@@ -96,7 +94,7 @@ def fetch_bytes(url: str, *, timeout: int = 20, accept_json: bool = False) -> by
         finally:
             exc.close()
         raise runtime.DotAiError(f"Upstream request failed for {url}: {detail}") from exc
-    except OSError as exc:
+    except (OSError, HTTPException, ValueError) as exc:
         raise runtime.DotAiError(f"Upstream request failed for {url}: {exc}") from exc
 
 
@@ -1111,7 +1109,9 @@ def render_human_report(report: dict[str, Any]) -> None:
     routing_report = report.get("routing")
     if routing_report is not None:
         terminal.say(terminal.heading("OMP Routing Catalog"))
-        for provider, pinfo in routing_report["providers"].items():
+        if "error" in routing_report:
+            terminal.say(f"  {terminal.badge('FAIL')} {routing_report['error']}", file=sys.stderr)
+        for provider, pinfo in routing_report.get("providers", {}).items():
             pstatus = pinfo["status"]
             if not pinfo["inStaticCatalog"]:
                 terminal.say(
@@ -1139,7 +1139,9 @@ def render_human_report(report: dict[str, Any]) -> None:
         if routing_report is not None:
             terminal.say("")
         terminal.say(terminal.heading("Linux RTK Release"))
-        if rtk_report["errors"]:
+        if "error" in rtk_report:
+            terminal.say(f"  {terminal.badge('FAIL')} {rtk_report['error']}", file=sys.stderr)
+        elif rtk_report["errors"]:
             for err in rtk_report["errors"]:
                 terminal.say(f"  {terminal.badge('FAIL')} {err}")
         elif rtk_report.get("mode") == "latest":
@@ -1182,7 +1184,9 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
     routing_report = report.get("routing")
     if routing_report is not None:
         lines.append(f"### OMP Routing Catalog (`{routing_report['status']}`)")
-        for provider, pinfo in routing_report["providers"].items():
+        if "error" in routing_report:
+            lines.append(f"- **FAIL**: {routing_report['error']}")
+        for provider, pinfo in routing_report.get("providers", {}).items():
             if not pinfo["inStaticCatalog"]:
                 lines.append(f"- **{provider}**: `UNVERIFIED` (dynamic runtime discovery)")
             elif pinfo["status"] == "OK":
@@ -1200,16 +1204,16 @@ def write_github_step_summary(summary_path: Path, report: dict[str, Any]) -> Non
     rtk_report = report.get("rtk")
     if rtk_report is not None:
         lines.append(f"### Linux RTK Release (`{rtk_report['status']}`)")
-        if rtk_report.get("mode") == "latest":
-            lines.append(f"- Mode: `releases/latest` (`checksums.txt` verified) | Latest upstream tag: `{rtk_report['latestTag']}`")
+        if "error" in rtk_report:
+            lines.append(f"- **FAIL**: {rtk_report['error']}")
+        elif rtk_report.get("mode") == "latest":
+            lines.append(f"- Mode: `releases/latest` | Latest upstream tag: `{rtk_report['latestTag']}`")
         else:
             lines.append(
                 f"- Pinned tag: `{rtk_report['pinnedTag']}` | Latest upstream tag: `{rtk_report['latestTag']}`"
             )
-        if rtk_report["errors"]:
-            for err in rtk_report["errors"]:
-                lines.append(f"- **FAIL**: {err}")
-        elif rtk_report["outdated"]:
+        lines.extend(f"- **FAIL**: {err}" for err in rtk_report.get("errors", []))
+        if not rtk_report.get("errors") and rtk_report.get("outdated"):
             lines.append("- **New release digests for the selected RTK manifest**:")
             for target in RTK_LINUX_TARGETS:
                 digest = rtk_report["latestDigests"].get(target, "<missing>")
@@ -1335,53 +1339,41 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     report: dict[str, Any] = {}
-    statuses: list[str] = []
-
-    try:
-        if run_all or args.check_routing:
-            routing_result = check_routing_catalog(
+    if run_all or args.check_routing:
+        try:
+            report["routing"] = check_routing_catalog(
                 args.routing,
                 models_file=args.omp_models_file,
                 models_url=args.omp_models_url,
                 timeout=args.timeout,
             )
-            report["routing"] = routing_result
-            statuses.append(routing_result["status"])
+        except runtime.DotAiError as exc:
+            report["routing"] = {"status": "FAIL", "error": str(exc)}
 
-        if run_all or args.check_rtk:
-            rtk_result = check_rtk_release(
+    if run_all or args.check_rtk:
+        try:
+            report["rtk"] = check_rtk_release(
                 args.manifest,
                 pinned_release_file=args.rtk_pinned_release_file,
                 latest_release_file=args.rtk_latest_release_file,
                 verify_tarballs=args.verify_tarballs,
                 timeout=args.timeout,
             )
-            report["rtk"] = rtk_result
-            statuses.append(rtk_result["status"])
+        except (runtime.DotAiError, UnicodeError) as exc:
+            report["rtk"] = {"status": "FAIL", "error": str(exc)}
 
-        if run_all or args.check_bootstraps:
-            report["bootstraps"] = check_bootstrap_sources(args.timeout)
-            statuses.append(report["bootstraps"]["status"])
+    if run_all or args.check_bootstraps:
+        report["bootstraps"] = check_bootstrap_sources(args.timeout)
+    if run_all or args.check_skills:
+        report["skills"] = check_skills_cli(args.skills_file, args.timeout)
+    if run_all or args.check_mcp:
+        report["mcp"] = check_mcp_discovery(args.timeout)
+    if run_all or args.check_reviewers:
+        report["reviewers"] = check_reviewers(args.timeout)
 
-        if run_all or args.check_skills:
-            report["skills"] = check_skills_cli(args.skills_file, args.timeout)
-            statuses.append(report["skills"]["status"])
-
-        if run_all or args.check_mcp:
-            report["mcp"] = check_mcp_discovery(args.timeout)
-            statuses.append(report["mcp"]["status"])
-
-        if run_all or args.check_reviewers:
-            report["reviewers"] = check_reviewers(args.timeout)
-            statuses.append(report["reviewers"]["status"])
-    except runtime.DotAiError as exc:
-        if args.json:
-            print(json.dumps({"status": "FAIL", "error": str(exc)}, indent=2))
-        else:
-            terminal.say(f"{terminal.badge('FAIL')} {exc}", file=sys.stderr)
-        return 1
-
-    overall = _overall_status(statuses)
+    overall = _overall_status([result["status"] for result in report.values()])
+    if len(report) == 1 and "error" in (single := next(iter(report.values()))):
+        report["error"] = single["error"]
     report = {"status": overall, **report}
 
     summary_env = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
