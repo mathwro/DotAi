@@ -33,29 +33,54 @@ def load_mcp_config(path: Path) -> dict[str, Any]:
         raise runtime.DotAiError(f"Invalid UTF-8 MCP configuration at {path}") from exc
     if not isinstance(config.get("mcpServers", {}), dict):
         raise runtime.DotAiError(f"Invalid MCP configuration at {path}: 'mcpServers' must be an object")
-    disabled = config.get("disabledServers", [])
-    if not isinstance(disabled, list) or any(not isinstance(name, str) for name in disabled):
-        raise runtime.DotAiError(f"Invalid MCP configuration at {path}: 'disabledServers' must be an array of server names")
+    for field in ("disabledServers", "enabledServers"):
+        names = config.get(field, [])
+        if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+            raise runtime.DotAiError(f"Invalid MCP configuration at {path}: '{field}' must be an array of server names")
     return config
 
 
-def discover_mcp_servers(target: Path) -> list[tuple[str, dict[str, Any], Path, str, bool]]:
-    discovered: list[tuple[str, dict[str, Any], Path, str, bool]] = []
-    seen: set[str] = set()
-    disabled: set[str] = set()
+def _provider_configs(target: Path) -> dict[Path, dict[str, Any]]:
+    configs = {}
     for path in mcp_config_paths(target):
-        if not path.is_file():
-            continue
         try:
-            config = load_mcp_config(path)
-        except (OSError, runtime.DotAiError):
-            continue
-        disabled.update(config.get("disabledServers", []))
+            configs[path] = load_mcp_config(path)
+        except runtime.DotAiError:
+            if path == target:
+                raise
+            configs[path] = {}
+    return configs
+
+
+_NATIVE_PLATFORMS = {
+    "aix", "android", "cygwin", "darwin", "freebsd", "haiku", "linux", "netbsd", "openbsd", "sunos", "win32",
+}
+
+
+def discover_mcp_servers(
+    configs: dict[Path, dict[str, Any]], platform: str,
+) -> list[tuple[str, dict[str, Any], Path, str, bool]]:
+    discovered = []
+    seen: set[str] = set()
+    primary = next(iter(configs.values()))
+    disabled = set(primary.get("disabledServers", []))
+    forced = set(primary.get("enabledServers", []))
+    native = {"windows": "win32", "macos": "darwin"}.get(platform, "linux")
+    for path, config in configs.items():
         for name, server in config.get("mcpServers", {}).items():
             if name in seen or not isinstance(server, dict):
                 continue
             seen.add(name)
-            enabled = name not in disabled and server.get("enabled") is not False
+            platforms = server.get("platforms")
+            # OMP ignores the entire filter if any platform name is invalid.
+            restricted = isinstance(platforms, list) and all(
+                isinstance(item, str) and item in _NATIVE_PLATFORMS for item in platforms
+            )
+            enabled = name not in disabled and (
+                name in forced or (server.get("enabled") is not False and (not restricted or native in platforms))
+            )
+            if enabled and server.get("enabled") is False:
+                server = {**server, "enabled": True}
             discovered.append((name, server, path, "mcpServers", enabled))
     return discovered
 
@@ -133,9 +158,15 @@ def sync_mcp(
     manifest: dict[str, Any], runner: runtime.Runner, unselected_servers: dict[str, Any] | None = None,
 ) -> bool:
     target, mcp = desired_mcp(manifest)
-    existing = load_mcp_config(target)
+    configs = _provider_configs(target)
+    existing = configs[target]
+    disabled = next(iter(configs.values())).get("disabledServers", [])
     servers = dict(existing.get("mcpServers", {}))
-    discovered = discover_mcp_servers(target)
+    discovered = discover_mcp_servers(configs, runner.platform)
+    protected = {
+        name: required for name, required in (unselected_servers or {}).items()
+        if _matching_provider(discovered, required)
+    }
     selected = dict(mcp["servers"])
     changes = 0
     planned: dict[str, str] | None = {} if runner.dry_run else None
@@ -197,7 +228,7 @@ def sync_mcp(
                 if not _same_connection(selected[alias], required):
                     continue
             available.append(entry)
-        if name in existing.get("disabledServers", []) or required.get("enabled") is False or any(
+        if name in disabled or required.get("enabled") is False or any(
             not enabled and (alias == name or server_identity_matches(found, required))
             for alias, found, _, _, enabled in discovered
         ):
@@ -273,6 +304,12 @@ def sync_mcp(
         else:
             discovered.append((alias, updated, target, "mcpServers", True))
         changes += 1
+    if changes and not conflicts:
+        # A repaired connection can shadow a later alias without editing that alias.
+        configs[target] = {**existing, "mcpServers": servers}
+        proposed = discover_mcp_servers(configs, runner.platform)
+        for group in (mcp["servers"], protected):
+            conflicts.extend(name for name, required in group.items() if not _matching_provider(proposed, required))
     if conflicts:
         detail = f"MCP servers unavailable or disabled: {', '.join(conflicts)}; resolve the provider configuration manually"
         runner.failures.append(detail)
@@ -341,13 +378,13 @@ def remove_mcp_server(
     return True
 
 
-def mcp_status(manifest: dict[str, Any]) -> tuple[bool, str]:
+def mcp_status(manifest: dict[str, Any], platform: str | None = None) -> tuple[bool, str]:
     target, mcp = desired_mcp(manifest)
     try:
-        load_mcp_config(target)
+        configs = _provider_configs(target)
     except runtime.DotAiError as exc:
         return False, str(exc)
-    discovered = discover_mcp_servers(target)
+    discovered = discover_mcp_servers(configs, platform or runtime.detect_platform())
     missing: list[str] = []
     sources: set[Path] = set()
     for name, required in mcp["servers"].items():

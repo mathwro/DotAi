@@ -674,11 +674,13 @@ def check_bootstrap_sources(timeout: int) -> dict[str, Any]:
 def check_mcp_discovery(timeout: int) -> dict[str, str]:
     try:
         source = fetch_bytes(OMP_DISCOVERY_URL, timeout=timeout).decode()
+        helpers = fetch_bytes(OMP_SRC + "discovery/helpers.ts", timeout=timeout).decode()
+        config = fetch_bytes(OMP_SRC + "mcp/config.ts", timeout=timeout).decode()
         guide = fetch_bytes(OMP_MCP_DOC_URL, timeout=timeout).decode()
         capability = fetch_bytes(OMP_CONNECTION_URL, timeout=timeout).decode()
     except (runtime.DotAiError, UnicodeError) as exc:
         return {"status": "FAIL", "message": f"Cannot read OMP discovery sources: {exc}"}
-    if not source.strip() or not guide.startswith("# ") or not capability.strip():
+    if not guide.startswith("# ") or not all(s.strip() for s in (source, helpers, config, capability)):
         return {"status": "FAIL", "message": "Missing OMP discovery source or MCP guide"}
 
     paths = re.findall(r'path\.join\(\s*userAgentDir,\s*"([^"]+)"\s*\),\s*level:\s*"user"', source)
@@ -687,6 +689,7 @@ def check_mcp_discovery(timeout: int) -> dict[str, str]:
         changes.append("agent directory or user file precedence")
     if "data.mcpServers" not in source:
         changes.append("native mcpServers container")
+    changes.extend(_mcp_activation_changes(_compact_ts(source), _compact_ts(helpers), _compact_ts(config)))
     comparator = re.search(r"function isSameMCPConnection\b(.*?)\n}", capability, re.S)
     body = " ".join(comparator[1].split()) if comparator else ""
     fields = set(re.findall(r"\b(?:left|right)\.(\w+)", body))
@@ -702,7 +705,51 @@ def check_mcp_discovery(timeout: int) -> dict[str, str]:
         changes.append("foreign home configuration policy")
     if changes:
         return {"status": "DRIFT", "message": "Review OMP MCP discovery: " + ", ".join(changes)}
-    return {"status": "OK", "message": "Native user files, connection equivalence and foreign home exclusions match"}
+    return {"status": "OK", "message": "Native files, activation, connection equivalence and foreign home exclusions match"}
+
+
+def _mcp_activation_changes(source: str, helpers: str, config: str) -> list[str]:
+    changes = []
+    platforms = re.search(r"constMCP_PLATFORMS[^=]*=\{([^}]*)\}", helpers)
+    if not (
+        platforms and set(platforms[1].rstrip(",").split(",")) == {
+            f"{os}:true" for os in ("aix", "android", "cygwin", "darwin", "freebsd", "haiku",
+                                    "linux", "netbsd", "openbsd", "sunos", "win32")
+        }
+        and "if(!Array.isArray(value)||!value.every(entry=>typeofentry==='string'&&Object.hasOwn(MCP_PLATFORMS,entry)))"
+            "{returnundefined;}returnvalueasNodeJS.Platform[];" in helpers
+        and "constplatforms=parseMcpPlatforms(serverConfig.platforms);" in source
+        and re.search(r"result\.push\(\{[^}]*,platforms[,}]", source)
+    ):
+        changes.append("native platforms parsing")
+
+    if not (
+        "constuserPath=getMCPConfigPath('user',cwd);" in config
+        and "constconfig:unknown=awaitreadMCPConfigFile(userPath);" in config
+        and "userConfig=configasMCPConfigFile;" in config
+        and "constoverrideLists=mcpServerOverrideLists(userConfig);" in config
+        and all(
+            f"{key}:newSet(Array.isArray(userConfig.{key})?userConfig.{key}:[])" in config
+            for key in ("disabledServers", "enabledServers")
+        )
+    ):
+        changes.append("primary user disabledServers/enabledServers")
+    if "return!lists.disabledServers.has(name)&&(config.enabled!==false||lists.enabledServers.has(name));" not in config:
+        changes.append("disabledServers precedence over enabledServers")
+
+    suppress = config.partition("constsuppressServer=")[2].partition("constresult=")[0]
+    guard = (
+        "if(!isMcpServerEnabled(server.name,server,overrideLists))returntrue;"
+        "constforced=overrideLists.enabledServers.has(server.name);"
+        "if(!forced&&server.platforms&&!server.platforms.includes(process.platform)){"
+    )
+    if not (
+        guard in suppress
+        and suppress.partition(guard)[2].partition("if(!transformContext")[0].endswith("returntrue;}")
+        and re.search(r"loadCapability<MCPServer>\(mcpCapability\.id,\{[^}]*suppress:suppressServer[,}]", config)
+    ):
+        changes.append("platforms suppression and enabledServers override")
+    return changes
 
 
 def _compact_ts(text: str) -> str:

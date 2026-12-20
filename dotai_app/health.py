@@ -168,7 +168,7 @@ def print_status(
             hint = terminal.command_hint(path, "configure omp-routing --dry-run")
             runner.say(f"{terminal.heading('OMP routing:')}\n  {terminal.badge('INACTIVE')} optional routing not configured; preview with {hint}")
     if sections is None or "mcp" in sections:
-        mcp_ok, detail = mcp_config.mcp_status(manifest)
+        mcp_ok, detail = mcp_config.mcp_status(manifest, runner.platform)
         healthy &= mcp_ok
         label = "OK" if mcp_ok else "DRIFT"
         runner.say(f"{terminal.heading('MCP:')}\n  {terminal.badge(label)} {detail}")

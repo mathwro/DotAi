@@ -161,6 +161,62 @@ class McpCoverageTests(unittest.TestCase):
         self.assertFalse(mcp.mcp_status(manifest)[0])
         self.assertTrue(self.sync(manifest, False)[1].failures)
 
+    def test_platform_and_primary_overrides_control_effective_provider(self) -> None:
+        remote = {"url": "https://managed.example.test/mcp"}
+        manifest = self.manifest({"docs": {**remote, "enabled": True}})
+        sibling = self.target.with_name(".mcp.json")
+        for platforms, platform, expected in (
+            (["win32"], "windows", True), (["win32"], "ubuntu", False),
+            (["darwin"], "macos", True), (["linux"], "arch", True),
+            (["linux"], "wsl", True), ([], "ubuntu", False), (["windows"], "ubuntu", True),
+        ):
+            with self.subTest(platforms=platforms, platform=platform):
+                sibling.write_text(json.dumps({
+                    "disabledServers": ["alias"], "mcpServers": {"alias": {**remote, "platforms": platforms}},
+                }))
+                self.assertEqual(mcp.mcp_status(manifest, platform)[0], expected)
+        sibling.write_text(json.dumps({"mcpServers": {"alias": {**remote, "enabled": False, "platforms": []}}}))
+        for denied in (False, True):
+            self.target.write_text(json.dumps({"enabledServers": ["alias"], "disabledServers": ["alias"] if denied else []}))
+            self.assertEqual(mcp.mcp_status(manifest)[0], not denied)
+            changed, runner = self.sync(manifest)
+            self.assertFalse(changed)
+            self.assertEqual(bool(runner.failures), denied)
+
+    def test_primary_denylist_blocks_compatibility_addition(self) -> None:
+        original = b'{"disabledServers":["docs"]}'
+        self.target.write_bytes(original)
+        manifest = self.manifest({"docs": {"url": "https://docs.example.test"}})
+        sibling = self.target.with_name(".mcp.json")
+        manifest["mcp"]["target"] = str(sibling)
+        for preview in (True, False):
+            changed, runner = self.sync(manifest, preview)
+            self.assertFalse(changed)
+            self.assertTrue(runner.failures)
+            self.assertFalse(sibling.exists())
+            self.assert_preserved(original)
+
+    def test_repair_cannot_shadow_healthy_selected_or_unselected_connection(self) -> None:
+        timed = {"command": "tool", "cwd": "/b", "timeout": 30}
+        quiet = {"command": "tool", "cwd": "/b", "instructions": False}
+        original = json.dumps({"mcpServers": {
+            "quiet": {"command": "tool", "cwd": "/a"}, "timed": timed,
+        }}).encode()
+        self.target.write_bytes(original)
+        for scoped in (True, False):
+            # The full manifest allows any working directory for the timed provider.
+            # Only its installed connection reveals the collision after repair.
+            manifest = self.manifest({"quiet": quiet} if scoped else {
+                "timed": {"command": "tool", "timeout": 30}, "quiet": quiet,
+            })
+            for preview in (True, False):
+                runner = runtime.Runner("ubuntu", dry_run=preview)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    changed = mcp.sync_mcp(manifest, runner, {"timed": timed} if scoped else None)
+                self.assertFalse(changed)
+                self.assertTrue(runner.failures)
+                self.assert_preserved(original)
+
     def test_bad_provider_files_do_not_block_healthy_discovery_or_get_rewritten(self) -> None:
         data = {"mcpServers": {"invalid": None, "bad-args": {"command": "python3", "args": None}}}
         data["mcpServers"]["healthy-alias"] = {

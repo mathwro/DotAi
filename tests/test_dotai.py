@@ -638,10 +638,9 @@ class DotAiTests(unittest.TestCase):
             provider.write_text(
                 json.dumps(
                     {
-                        "disabledServers": ["disabled-alias"],
                         "mcpServers": {
                             "disabled-alias": {
-                                "type": "http", "url": "https://mcp.context7.com/mcp"
+                                "enabled": False, "type": "http", "url": "https://mcp.context7.com/mcp"
                             }
                         },
                     }

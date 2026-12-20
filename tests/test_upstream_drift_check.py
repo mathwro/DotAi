@@ -810,9 +810,49 @@ class UpstreamDriftCheckTests(unittest.TestCase):
             """,
             check_upstream.OMP_DISCOVERY_URL: (
                 b'const userAgentDir = getAgentDir(); expandEnvVarsDeep(data.mcpServers);'
+                b'const platforms = parseMcpPlatforms(serverConfig.platforms);'
+                b'result.push({name: serverName, enabled, platforms, command: serverConfig.command});'
                 b'{path: path.join(userAgentDir, "mcp.json"), level: "user"},'
                 b'{path: path.join(userAgentDir, ".mcp.json"), level: "user"}'
             ),
+            OMP_SRC + "discovery/helpers.ts": b"""
+                const MCP_PLATFORMS: Record<NodeJS.Platform, true> = {
+                    aix: true, android: true, cygwin: true, darwin: true, freebsd: true, haiku: true,
+                    linux: true, netbsd: true, openbsd: true, sunos: true, win32: true,
+                };
+                export function parseMcpPlatforms(value: unknown): NodeJS.Platform[] | undefined {
+                    if (!Array.isArray(value) ||
+                        !value.every(entry => typeof entry === "string" && Object.hasOwn(MCP_PLATFORMS, entry))) {
+                        return undefined;
+                    }
+                    return value as NodeJS.Platform[];
+                }
+            """,
+            OMP_SRC + "mcp/config.ts": b"""
+                function mcpServerOverrideLists(userConfig) {
+                    return {
+                        disabledServers: new Set(Array.isArray(userConfig.disabledServers) ? userConfig.disabledServers : []),
+                        enabledServers: new Set(Array.isArray(userConfig.enabledServers) ? userConfig.enabledServers : []),
+                    };
+                }
+                function isMcpServerEnabled(name, config, lists) {
+                    return !lists.disabledServers.has(name) && (config.enabled !== false || lists.enabledServers.has(name));
+                }
+                const userPath = getMCPConfigPath("user", cwd);
+                const config: unknown = await readMCPConfigFile(userPath);
+                userConfig = config as MCPConfigFile;
+                const overrideLists = mcpServerOverrideLists(userConfig);
+                const suppressServer = (server) => {
+                    if (server.name === options?.activate) return false;
+                    if (!isMcpServerEnabled(server.name, server, overrideLists)) return true;
+                    const forced = overrideLists.enabledServers.has(server.name);
+                    if (!forced && server.platforms && !server.platforms.includes(process.platform)) {
+                        if (owner) { dropped[server.name] = {kind: "platform"}; }
+                        return true; }
+                    if (!transformContext || forced || server.enabled === true) return false;
+                };
+                const result = await loadCapability<MCPServer>(mcpCapability.id, {cwd, suppress: suppressServer,});
+            """,
             check_upstream.OMP_MCP_DOC_URL: b"# MCP\\nother tools' home-directory configs are never read",
             check_upstream.OMP_CONNECTION_URL: (
                 b'export function isSameMCPConnection(left, right) {\n'
@@ -867,6 +907,24 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         for url, before, after, status in (
             (check_upstream.OMP_DISCOVERY_URL, b'"user"', b'"project"', "DRIFT"),
             (check_upstream.OMP_DISCOVERY_URL, b'data.mcpServers', b'data.servers', "DRIFT"),
+            (check_upstream.OMP_DISCOVERY_URL, b'parseMcpPlatforms(serverConfig.platforms)', b'undefined', "DRIFT"),
+            (check_upstream.OMP_DISCOVERY_URL, b'enabled, platforms,', b'enabled,', "DRIFT"),
+            (OMP_SRC + "discovery/helpers.ts", b'win32: true', b'windows: true', "DRIFT"),
+            (OMP_SRC + "discovery/helpers.ts", b'value.every', b'value.some', "DRIFT"),
+            (OMP_SRC + "discovery/helpers.ts", b'return undefined', b'return []', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'"user"', b'"project"', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'readMCPConfigFile(userPath)', b'readMCPConfigFile(other)', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'? userConfig.disabledServers', b'? []', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'? userConfig.enabledServers', b'? []', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'&& (config.enabled !== false || lists.enabledServers.has(name))',
+             b'&& config.enabled !== false || lists.enabledServers.has(name)', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'overrideLists)) return true', b'overrideLists)) return false', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'!forced &&', b'', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'!server.platforms.includes', b'server.platforms.includes', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'return true; }', b'return false; }', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'suppress: suppressServer', b'filter: suppressServer', "DRIFT"),
+            (OMP_SRC + "mcp/config.ts", b'', b'', "FAIL"),
+            (OMP_SRC + "discovery/helpers.ts", b'', b'', "FAIL"),
             (check_upstream.OMP_MCP_DOC_URL, b'never', b'also', "DRIFT"),
             (check_upstream.OMP_CONNECTION_URL, b'left.url === right.url', b'left.url.trim() === right.url', "DRIFT"),
             (check_upstream.OMP_CONNECTION_URL, b'left.headers', b'left.timeout', "DRIFT"),
@@ -876,7 +934,7 @@ class UpstreamDriftCheckTests(unittest.TestCase):
         ):
             sources = self.bootstrap_sources()
             sources[url] = sources[url].replace(before, after) if before else b""
-            with self.subTest(before=before), mock.patch.object(
+            with self.subTest(url=url, before=before), mock.patch.object(
                 check_upstream, "fetch_bytes", side_effect=lambda url, **_: sources[url],
             ):
                 code, out, _ = self.run_cli("--check-mcp", "--json")
