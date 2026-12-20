@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 import hashlib
 import json
 import os
@@ -149,6 +150,34 @@ def declared_skill_environment(
     return environment
 
 
+@contextmanager
+def skill_installer_runtime(
+    skill: dict[str, Any], runner: runtime.Runner, checks: dict[str, str | None] | None,
+) -> Iterator[str | None]:
+    """Scope probes and installation to the same environment; previews pass no cache."""
+    previous = {}
+    for name, value in skill.get("ompEnvironment", {}).items():
+        key = name.upper() if runner.platform == "windows" else name
+        inherited = runner.env.get(key)
+        # Environment opt-outs also suppress assessment requests. Never undo one.
+        if (key in ("DISABLE_TELEMETRY", "DO_NOT_TRACK")
+                and inherited and inherited.strip().lower() not in ("0", "false")):
+            continue
+        previous.setdefault(key, inherited)
+        runner.env[key] = value
+    try:
+        path = runner.env["PATH"]
+        if checks is not None and path not in checks:
+            checks[path] = skill_runtime_error(runner)
+        yield checks[path] if checks is not None else None
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                runner.env.pop(name, None)
+            else:
+                runner.env[name] = value
+
+
 def reconcile_skills(
     manifest: dict[str, Any], runner: runtime.Runner, *, update_skills: bool = False,
     preserve_existing_env: bool = False, report_update: bool = False,
@@ -169,30 +198,19 @@ def reconcile_skills(
         lock = {}
     owned = lock.get("skills") if lock.get("version") == 3 else None
     owners = owned if isinstance(owned, dict) else {}
-    checked_path = None
+    checks: dict[str, str | None] | None = None if runner.dry_run else {}
     for skill in manifest["skills"]:
         if not update_skills and skill_status(skill)[0] and skill_source_owned(skill, owners):
             terminal.say(f"{terminal.badge('OK')} Skills from {skill['source']}: already installed")
             continue
-        declared = skill.get("ompEnvironment", {})
-        previous = {}
-        for name, value in declared.items():
-            key = name.upper() if runner.platform == "windows" else name
-            inherited = runner.env.get(key)
-            # Environment opt-outs also suppress assessment requests. Never undo one.
-            if (key in ("DISABLE_TELEMETRY", "DO_NOT_TRACK")
-                    and inherited and inherited.strip().lower() not in ("0", "false")):
+        with skill_installer_runtime(skill, runner, checks) as error:
+            if error is not None:
+                detail = f"Skills from {skill['source']}: {error}"
+                runner.failures.append(detail)
+                runner.say(f"{terminal.badge('FAIL')} {detail}")
+                if report_update:
+                    runner.update_failed("skills", skill["source"])
                 continue
-            previous.setdefault(key, inherited)
-            runner.env[key] = value
-        try:
-            # A source can override PATH for its installer subprocess.
-            if not runner.dry_run and checked_path != runner.env["PATH"]:
-                if not _require_skill_runtime(runner):
-                    if report_update:
-                        runner.update_failed("skills", skill["source"] if len(manifest["skills"]) == 1 else None)
-                    return
-                checked_path = runner.env["PATH"]
             label = f"Reconcile skills from {skill['source']}"
             if runner.planning:
                 action = "Refresh" if update_skills else "Install or refresh"
@@ -203,12 +221,6 @@ def reconcile_skills(
                     runner.update_results.append(f"Refreshed skills: {skill['source']}")
                 else:
                     runner.update_failed("skills", skill["source"])
-        finally:
-            for name, value in previous.items():
-                if value is None:
-                    runner.env.pop(name, None)
-                else:
-                    runner.env[name] = value
 
 
 def agent_display_matches(agent: str, display: Any) -> bool:

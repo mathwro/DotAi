@@ -563,6 +563,35 @@ class OmpHealthCoverageTests(unittest.TestCase):
         healthy = self.run_cli("doctor")
         self.assertEqual(healthy.returncode, 0, healthy.stdout + healthy.stderr)
 
+    def test_doctor_checks_distinct_installer_paths_and_names_affected_sources(self) -> None:
+        custom = "private-installer-path"
+        self.manifest["skills"] = [
+            {"source": "owner/custom", "ompEnvironment": {"PATH": custom}},
+            {"source": "owner/default"},
+            {"source": "owner/shared", "ompEnvironment": {"PATH": custom}},
+        ]
+        self.write_command("node", (
+            "import os, pathlib\n"
+            "path = os.environ['PATH']\n"
+            "log = pathlib.Path(os.environ['DOTAI_HOME']) / 'probes'\n"
+            "with log.open('a', encoding='utf-8') as out: print(path, file=out)\n"
+            f"print('v18.0.0' if path == {custom!r} else 'v24.1.0')\n"
+        ))
+        self.write_command("npx", NPX_COMMAND)
+        runner = runtime.Runner("linux")
+        original = runner.env.copy()
+        with mock.patch.object(health, "print_status", return_value=True), contextlib.redirect_stdout(io.StringIO()) as report:
+            self.assertFalse(health.doctor(self.manifest, runner))
+        self.assertCountEqual((self.home / "probes").read_text(encoding="utf-8").splitlines(), [custom, original["PATH"]])
+        failures = "\n".join(line for line in report.getvalue().splitlines() if "[FAIL]" in line)
+        self.assertIn("owner/custom", failures)
+        self.assertIn("owner/shared", failures)
+        self.assertNotIn("owner/default", failures)
+        self.assertIn("Node.js", failures)
+        self.assertNotIn(custom, report.getvalue())
+        self.assertEqual(runner.env, original)
+        self.assertEqual(runner.failures, [])
+
     def test_doctor_checks_modern_web_guidance_node_version_requirement(self) -> None:
         skill_dir = self.home / ".agents" / "skills" / "modern-web-guidance"
         skill_dir.mkdir(parents=True)

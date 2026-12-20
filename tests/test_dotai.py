@@ -2191,6 +2191,45 @@ class DotAiTests(unittest.TestCase):
                 if not expected:
                     self.assertIn("Retry:", runner.update_results[0])
 
+    def test_skill_refresh_isolates_and_reuses_runtime_checks_by_effective_path(self) -> None:
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {
+            "DOTAI_HOME": home, "XDG_STATE_HOME": home,
+        }):
+            runner = runtime.Runner("linux")
+            original = runner.env.copy()
+            custom = "private-installer-path"
+            manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
+            manifest["skills"] = [
+                {"source": "owner/broken", "ompEnvironment": {"PATH": custom}},
+                {"source": "owner/first"},
+                {"source": "owner/blocked", "ompEnvironment": {"PATH": custom}},
+                {"source": "owner/second"},
+            ]
+            probes = []
+            installed = Path(home) / "installed"
+
+            def argv(command):
+                if command == ["node", "--version"]:
+                    return [sys.executable, "-c", "print('v24.0.0')"]
+                if command == ["npx", "--version"]:
+                    probes.append(runner.env["PATH"])
+                    return [sys.executable, "-c", f"import sys; sys.exit({int(runner.env['PATH'] == custom)})"]
+                if command[:4] == ["npx", "--yes", "skills@latest", "add"]:
+                    return [sys.executable, "-c",
+                            "import sys; open(sys.argv[1], 'a').write(sys.argv[2] + '\\n')",
+                            str(installed), command[4]]
+                self.fail(f"unexpected command: {command}")
+
+            with mock.patch.object(runner, "argv", side_effect=argv), contextlib.redirect_stdout(io.StringIO()) as out:
+                skill_manager.reconcile_skills(manifest, runner, update_skills=True, report_update=True)
+            self.assertEqual(probes, [custom, original["PATH"]])
+            self.assertEqual(installed.read_text().splitlines(), ["owner/first", "owner/second"])
+            for source in ("owner/broken", "owner/blocked"):
+                self.assertTrue(any(source in error and "npx" in error for error in runner.failures))
+                self.assertTrue(any(source in line and "Retry:" in line for line in runner.update_results))
+            self.assertEqual(runner.env, original)
+            self.assertNotIn(custom, out.getvalue())
+
     def test_failed_skill_prerequisite_does_not_block_mcp(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -3292,7 +3331,7 @@ class DotAiTests(unittest.TestCase):
     def test_skill_adoption_restores_manifest_when_removal_verification_fails(self) -> None:
         retired = {"source": "owner/retired", "agent": "universal", "skills": ["old-skill"]}
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             path = root / "stack.json"
             example_path = root / "stack.example.json"
             state_root = root / "state"
@@ -3330,14 +3369,16 @@ class DotAiTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, {"DOTAI_HOME": str(root), "DOTAI_STATE_DIR": str(state_root)}, clear=False),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
-                mock.patch.object(runner, "output", side_effect=list_skills),
+                mock.patch.object(skill_manager, "skill_runtime_error", return_value=None),
+                mock.patch.object(runner, "output", side_effect=list_skills) as inventory,
                 mock.patch("builtins.input", return_value="a"),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 updated, managed = skill_recommendations.review_recommended_skills(manifest, path, runner)
 
-            self.assertTrue(runner.failures)
-            self.assertTrue((folder / "SKILL.md").is_file())
+            self.assertEqual(inventory.call_count, 2)
+            self.assertIn("old-skill", " ".join(runner.failures))
+            self.assertEqual((folder / "SKILL.md").read_text(encoding="utf-8"), "leftover")
             self.assertEqual(updated, manifest)
             self.assertEqual(managed, [retired])
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), manifest)

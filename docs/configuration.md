@@ -117,7 +117,7 @@ Installing, refreshing or listing skills for cleanup runs `skills@latest`. It re
 
 DotAi uses Scoop's `nodejs-lts` on Windows, Homebrew's `node` on macOS, and `nodejs` plus `npm` on Arch, Ubuntu and WSL. Distribution versions vary: Ubuntu 24.04 ships Node 18. If your package source is too old, use your existing version manager or a [supported Node.js installation](https://nodejs.org/en/download) before applying. DotAi does not add another package repository or replace an existing runtime automatically. Normal updates skip present dependencies; `--include-dependencies` requests an update from the configured source, not a guarantee of a compatible version.
 
-A failed prerequisite blocks the Skills CLI, not unrelated integrations. Once the runtime is available, repeat the failed command with the original manifest and scope. For a missed initial install, use `./dotai.py apply --only skills`.
+`doctor` checks Node.js and npx on each distinct installer PATH, including source-specific `ompEnvironment.PATH` settings. A failed prerequisite blocks sources using that PATH, not other runtimes or unrelated integrations. Once the runtime is available, repeat the failed command with the original manifest and scope. For a missed initial install, use `./dotai.py apply --only skills`.
 
 ### Installer privacy and security assessments
 
