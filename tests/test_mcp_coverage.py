@@ -283,6 +283,55 @@ class McpCoverageTests(unittest.TestCase):
         self.assertTrue(self.sync(manifest)[0])
         self.assertTrue(mcp.mcp_status(manifest)[0])
 
+    def test_shared_provider_combines_compatible_constraints_in_either_order(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        quiet = {**remote, "instructions": False}
+        combined = {**quiet, "timeout": 30}
+        for timed in (combined, {**remote, "timeout": 30}):
+            for first, second in ((quiet, timed), (timed, quiet)):
+                for existing in ({}, {"personal": quiet}):
+                    with self.subTest(first=first, second=second, existing=existing):
+                        manifest = self.manifest({"first": first, "second": second})
+                        before = json.dumps({"mcpServers": existing}).encode()
+                        self.target.write_bytes(before)
+                        self.assertTrue(self.sync(manifest, dry_run=True)[0])
+                        self.assertEqual(self.target.read_bytes(), before)
+                        self.assertTrue(self.sync(manifest)[0])
+                        actual = json.loads(self.target.read_bytes())["mcpServers"]
+                        self.assertEqual(list(actual.values()), [combined])
+                        self.assertTrue(mcp.mcp_status(manifest)[0])
+                        changed, runner = self.sync(manifest)
+                        self.assertFalse(changed)
+                        self.assertFalse(runner.failures)
+
+    def test_timeout_health_uses_omp_connection_precedence_without_policy(self) -> None:
+        remote = {"url": "https://docs.example.test/mcp"}
+        local = {"command": "tools"}
+        for first, second, distinct in (
+            (remote, remote, False),
+            (remote, {**remote, "requestIdFormat": "number"}, False),
+            (remote, {**remote, "requestIdFormat": "string"}, True),
+            (remote, {**remote, "headers": {}}, True),
+            (remote, {**remote, "url": remote["url"] + "/"}, True),
+            (remote, {**remote, "auth": {"type": "oauth"}}, True),
+            (remote, {**remote, "oauth": {"clientId": "public"}}, True),
+            (local, {**local, "args": []}, True),
+            (local, {**local, "env": {}}, True),
+            (local, {**local, "cwd": "/workspace"}, True),
+        ):
+            with self.subTest(second=second):
+                required = {**second, "timeout": 30}
+                manifest = self.manifest({"docs": required})
+                before = json.dumps({"mcpServers": {
+                    "personal": {**first, "timeout": 5}, "docs": required,
+                }}).encode()
+                self.target.write_bytes(before)
+                self.assertEqual(mcp.mcp_status(manifest)[0], distinct)
+                changed, runner = self.sync(manifest)
+                self.assertFalse(changed)
+                self.assertEqual(bool(runner.failures), not distinct)
+                self.assert_preserved(before)
+
     def test_shadowed_policy_cannot_satisfy_an_explicit_requirement(self) -> None:
         remote = {"url": "https://docs.example.test/mcp"}
         manifest = self.manifest({"docs": {**remote, "instructions": False}})

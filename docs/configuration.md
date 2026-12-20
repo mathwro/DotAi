@@ -55,6 +55,8 @@ Self-update requires a clean `stable` or `main` checkout with the official GitHu
 
 ## MCP server instructions
 
+DotAi combines compatible timeout and instruction requirements for the same connection. For example, declaring `instructions: false` on one alias and `timeout: 30` on another can yield one provider with both settings. A later duplicate cannot satisfy a timeout or policy ignored by OMP. For this precedence check, URLs are literal (including trailing slashes), omitted headers differ from `{}`, and omitted stdio arguments differ from `[]`.
+
 New stacks pair `documentation-research` with `instructions: false` on Context7 and Microsoft Learn. The skill starts from repository evidence, then uses Context7 for version-sensitive third-party questions or Learn for Microsoft products. Tool descriptions remain visible and higher-priority rules can still require lookups.
 
 For an existing stack, review `./dotai.py recommendations` and adopt the `mathwro/Skills` selection and both MCP entries together. Run `./dotai.py apply --only skills` before applying MCP changes. Adopting only the skill leaves existing server instructions in effect; adopting only the server changes removes those instructions without installing replacement guidance. To restore server guidance, explicitly set `instructions` to `true` and reconcile. Removing the field alone stops management without changing the installed value.
