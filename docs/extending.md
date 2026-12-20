@@ -59,7 +59,9 @@ Back up custom work before accepting retirements. Run `./dotai.py recommendation
 ./dotai.py apply
 ```
 
-The preview shows changed package recipes, skill selections, MCP servers and OMP extensions without printing configuration values. Adoption offers all, each or none, backs up your manifest and records accepted entries in `recommended-baseline.json` and `recommended-skills.json`. It does not install additions. Accepted skill removals retire verified copies immediately.
+The preview shows changed package recipes, skill selections, MCP servers and OMP extensions without printing configuration values. Adoption offers all, each or none, backs up your manifest before editing it and records accepted entries in `recommended-baseline.json` and `recommended-skills.json`. It does not install additions. Accepted skill removals retire verified copies immediately.
+
+When a package or OMP extension leaves the baseline, choose **each** to decide separately. Answer `y` to remove its declaration, `n` to postpone, or `k` to keep it as a personal selection. Keeping removes only the recommendation ownership record for this manifest. It leaves installed files and configuration alone and stops repeated retirement prompts. Personal entries are still reconciled by `apply` and `update`. This choice is also available during guided updates.
 
 Use `--only skills` on either recommendation command for skills alone. Local edits are preserved unless you request `--enforce` and approve the proposed replacement. Custom tools, servers and extensions remain yours.
 

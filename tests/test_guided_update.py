@@ -62,6 +62,23 @@ class GuidedUpdateTests(unittest.TestCase):
         self.assertIn('1 adopted', output)
         self.assertIn('1 declined', output)
 
+    def test_guided_keep_survives_reconciliation_and_does_not_prompt_again(self):
+        self.example.write_text(json.dumps(self.local), encoding='utf-8')
+        self.local['packages'] = [{
+            'name': 'Personal', 'check': [sys.executable, '--version'],
+            'install': {'default': [[sys.executable, '--version']]},
+            'update': {'default': []},
+        }]
+        self.path.write_text(json.dumps(self.local), encoding='utf-8')
+        state.record_initialized_baseline(self.path)
+        code, output = self.update(answers=['e', 'k'])
+        self.assertEqual(code, 0, output)
+        self.assertIn('0 adopted, 0 declined, 1 kept as personal', output)
+        self.assertEqual(state.managed_stack_baseline(self.path)['packages'], [])
+        code, output = self.update()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(self.path.read_text()), self.local)
+
     def test_stack_only_scoped_preview_and_noninteractive_never_offer_or_adopt(self):
         for args, tty in ((['--stack-only'], True), (['--only', 'mcp'], True),
                           (['--dry-run'], True), ([], False)):

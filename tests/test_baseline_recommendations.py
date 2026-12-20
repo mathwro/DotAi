@@ -403,6 +403,64 @@ class BaselineRecommendationTests(unittest.TestCase):
             },
         )
 
+    def test_retired_rtk_can_be_postponed_then_kept_without_rewriting_manifest(self) -> None:
+        recipe = json.loads((ROOT / "stack.rtk.json").read_text(encoding="utf-8"))
+        example = minimal_manifest()
+        local = {**example, "packages": recipe["packages"], "ompExtensions": recipe["ompExtensions"]}
+        self.write_manifests(local, example)
+        state.record_initialized_baseline(self.path)
+        local["ompExtensions"] = [str(self.root / ".pi/agent/extensions/rtk.ts"), "~/personal.ts"]
+        self.write_manifests(local, example)
+        original = self.path.read_bytes()
+        command = ["--manifest", str(self.path), "recommendations", "apply"]
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch("builtins.input", side_effect=["e", "n", "n"]):
+            self.assertEqual(cli.main(command), 0)
+        _, pending, _ = recommendations.recommended_stack_plan(local, self.path)
+        self.assertEqual([(c["section"], c["kind"]) for c in pending],
+                         [("packages", "remove"), ("ompExtensions", "remove")])
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch("builtins.input", side_effect=["e", "k", "keep"]):
+            self.assertEqual(cli.main(command), 0)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.root.glob("stack.json.bak.*")), [])
+        self.assertEqual(recommendations.recommended_stack_plan(local, self.path, enforce=True)[1:], ([], []))
+
+    def test_keep_package_and_accept_extension_removal_preserves_other_selections(self) -> None:
+        personal = make_package("Personal")
+        retired = make_package("Former default")
+        local = {**minimal_manifest(), "packages": [retired, personal],
+                 "ompExtensions": ["~/old.ts", "~/personal.ts"]}
+        self.write_manifests(local, minimal_manifest())
+        state.save_managed_stack_baseline(self.path, {
+            "packages": [retired], "ompExtensions": ["~/old.ts"], "mcpServers": {},
+        })
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch("builtins.input", side_effect=["e", "k", "y"]):
+            self.assertEqual(cli.main(["--manifest", str(self.path), "recommendations", "apply"]), 0)
+        saved = manifests.load_manifest(self.path)
+        self.assertEqual(saved["packages"], [retired, personal])
+        self.assertEqual(saved["ompExtensions"], ["~/personal.ts"])
+        self.assertEqual(recommendations.recommended_stack_plan(saved, self.path)[1:], ([], []))
+        self.assertEqual(json.loads(next(self.root.glob("stack.json.bak.*")).read_bytes()), local)
+
+    def test_accept_both_rtk_retirements_and_restore_from_backup(self) -> None:
+        recipe = json.loads((ROOT / "stack.rtk.json").read_text(encoding="utf-8"))
+        local = minimal_manifest()
+        local["packages"] = recipe["packages"] + [make_package("Personal")]
+        local["ompExtensions"] = recipe["ompExtensions"] + ["~/personal.ts"]
+        self.write_manifests(local, minimal_manifest())
+        state.save_managed_stack_baseline(self.path, {
+            "packages": recipe["packages"], "ompExtensions": recipe["ompExtensions"], "mcpServers": {},
+        })
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch("builtins.input", return_value="a"):
+            self.assertEqual(cli.main(["--manifest", str(self.path), "recommendations", "apply"]), 0)
+        saved = manifests.load_manifest(self.path)
+        self.assertEqual(saved["packages"], [make_package("Personal")])
+        self.assertEqual(saved["ompExtensions"], ["~/personal.ts"])
+        self.path.write_bytes(next(self.root.glob("stack.json.bak.*")).read_bytes())
+        restored = manifests.load_manifest(self.path)
+        self.assertEqual(restored["packages"], local["packages"])
+        self.assertEqual(restored["ompExtensions"], local["ompExtensions"])
+        self.assertEqual(recommendations.recommended_stack_plan(restored, self.path)[1:], ([], []))
+
     def test_cli_flag_validation_rejects_invalid_combinations_before_mutation(self) -> None:
         local = minimal_manifest(str(self.mcp_target))
         self.write_manifests(local, local)

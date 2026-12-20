@@ -130,6 +130,12 @@ New stacks rely on OMP's native shell output handling. RTK can shorten verbose o
 
 **Opt in:** With OMP installed, back up `stack.json` and copy the `RTK` package object from [stack.rtk.json](../stack.rtk.json) into `packages` once. For the CLI alone, omit its `configure` field. For automatic rewriting, keep `configure` and append the supplied path to `ompExtensions` without replacing other entries. Keep curl available on Linux. Do not replace your entire manifest with this recipe.
 
+Leave `managedSections` out of your main manifest. A standalone recipe can list the sections it manages (`packages`, `extensions`, `skills`, `plugins`, `mcp`) once each, with at least one selected. `plan`, `apply`, `update` and `status` stay within that scope; `--only` and `--target` can only narrow it. Scoped updates skip guided offers. Recommendation review requires a full manifest.
+
+The RTK recipe manages only packages and extensions, so its empty skill list cannot clear OMP privacy settings. Preview it with `./dotai.py --manifest stack.rtk.json plan`. Running `./dotai.py --manifest stack.rtk.json apply --only packages --only extensions` enables automatic rewriting without adding RTK to your main manifest. Use the same manifest for subsequent updates. `--only packages` alone still initializes Pi; omit `configure` for CLI-only use.
+
+After copying the package into your main manifest:
+
 ```sh
 ./dotai.py validate
 ./dotai.py plan --target RTK
@@ -138,7 +144,7 @@ New stacks rely on OMP's native shell output handling. RTK can shorten verbose o
 
 For automatic rewriting, also run `./dotai.py apply --only extensions`, restart OMP, then check `./dotai.py status --only extensions`. For CLI-only use, explicitly prefix commands such as `rtk git status`. Optional recipes are not refreshed by baseline recommendations; compare the linked recipe when upgrading.
 
-**Existing installations:** Pulling does not disable RTK. Review `./dotai.py recommendations` and decline both removals to keep the integration. To stop managing it, accept both removals together, or remove both declarations manually if customized or untracked. For CLI-only use, retain the package without `configure` and remove the extension declaration.
+**Existing installations:** Pulling does not disable RTK. In `./dotai.py recommendations apply`, choose `e` for individual review. Answer `k` for both the RTK package and its extension to keep them as personal selections without repeated removal prompts. Answer `n` to postpone or `y` for both to remove the declarations. For CLI-only use, keep the package, remove its `configure` field and remove the extension declaration. Customized or untracked entries may not be offered; review them manually.
 
 **Turning off rewriting requires a separate step.** Removing declarations does not unregister an existing extension. Back up the global OMP configuration and Pi source. Remove only `~/.pi/agent/extensions/rtk.ts` (or its expanded equivalent) from OMP's global `extensions` list, preserving other entries. Restart OMP and check `omp config get extensions --json`. Leave independent Pi use, the binary and history alone unless you separately choose to remove them. To restore, reinstate the saved selections and Pi source, then repeat the relevant apply steps above. Reinitialization generates the current extension, not necessarily the old bytes.
 

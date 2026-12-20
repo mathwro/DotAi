@@ -448,6 +448,7 @@ def review_recommended_stack(
         return manifest, baseline["skills"], stack_only
 
     proposed, _ = apply_recommended_stack_changes(manifest, baseline, changes)
+    kept = []
     runner.say(terminal.heading("Proposed recommended baseline changes:"))
     runner.say(terminal.describe_stack_changes(manifest, proposed))
     if runner.dry_run:
@@ -474,25 +475,39 @@ def review_recommended_stack(
                     else f"OMP extension {change['id']}"
                 )
                 try:
-                    reply = input(terminal.redact(f"Apply {change['kind']} for {prompt_target}? [y/N] "))
+                    can_keep = change["kind"] == "remove" and change["section"] in ("packages", "ompExtensions")
+                    choices = "[y/N] or [k]eep as personal" if can_keep else "[y/N]"
+                    reply = input(terminal.redact(f"Apply {change['kind']} for {prompt_target}? {choices} "))
                 except (EOFError, KeyboardInterrupt):
                     if during_update:
                         raise
                     reply = ""
                 if reply.strip().lower() in {"y", "yes"}:
                     selected.append(change)
+                elif can_keep and reply.strip().lower() in {"k", "keep"}:
+                    kept.append(change)
         else:
             selected = []
 
     if during_update:
-        runner.update_results.append(f"Recommendations: {len(selected)} adopted, {len(changes) - len(selected)} declined")
-    if not selected:
+        declined = len(changes) - len(selected) - len(kept)
+        summary = f"Recommendations: {len(selected)} adopted, {declined} declined"
+        if kept:
+            summary += f", {len(kept)} kept as personal"
+        runner.update_results.append(summary)
+    if not selected and not kept:
         terminal.say(f"{terminal.badge('OK')} No recommended baseline changes applied.")
         return manifest, baseline["skills"], stack_only
 
     updated, accepted = apply_recommended_stack_changes(manifest, baseline, selected)
+    # Keeping a retirement releases baseline ownership without touching the local entry.
+    for change in kept:
+        if change["section"] == "packages":
+            replace_package(accepted["packages"], change["id"], None)
+        else:
+            replace_extension(accepted["ompExtensions"], change["id"], False)
     backup = None
-    if not runner.dry_run:
+    if selected and not runner.dry_run:
         backup = manifests.write_manifest(manifest_path, updated, backup=True)
         terminal.say(f"{terminal.badge('OK')} Manifest backup written to {backup}")
     skill_selected = [change for change in selected if change["section"] == "skills"]
@@ -509,6 +524,9 @@ def review_recommended_stack(
         "ompExtensions": accepted["ompExtensions"],
     }
     if not runner.dry_run:
-        app_state.save_managed_recommendations(manifest_path, accepted["skills"])
+        if selected:
+            app_state.save_managed_recommendations(manifest_path, accepted["skills"])
         app_state.save_managed_stack_baseline(manifest_path, accepted_stack)
+        if kept:
+            runner.say(f"{terminal.badge('OK')} Kept {len(kept)} retired selections as personal entries.")
     return updated, accepted["skills"], accepted_stack
