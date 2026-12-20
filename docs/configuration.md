@@ -59,7 +59,7 @@ DotAi combines compatible timeout and instruction requirements for the same conn
 
 New stacks pair `documentation-research` with `instructions: false` on Context7 and Microsoft Learn. The skill starts from repository evidence, then uses Context7 for version-sensitive third-party questions or Learn for Microsoft products. Tool descriptions remain visible and higher-priority rules can still require lookups.
 
-For an existing stack, review `./dotai.py recommendations` and adopt the `mathwro/Skills` selection and both MCP entries together. Run `./dotai.py apply --only skills` before applying MCP changes. Adopting only the skill leaves existing server instructions in effect; adopting only the server changes removes those instructions without installing replacement guidance. To restore server guidance, explicitly set `instructions` to `true` and reconcile. Removing the field alone stops management without changing the installed value.
+For an existing stack, follow the [staged migration](#upgrading-from-v090). A combined `apply` or `update` can disable server instructions even if the replacement skill fails to install. To restore server guidance, explicitly set `instructions` to `true` and reconcile. Removing the field alone stops management without changing the installed value.
 
 For HTTP, SSE and stdio servers, `mcp.servers.<name>.instructions` controls whether OMP includes that server's own instructions in the prompt. Set it to the JSON boolean `false` to keep the tools without the instruction block, or `true` to require instructions explicitly. Omit the field to leave the provider's choice alone. [OMP defaults to including instructions](https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md#supported-server-fields) when its setting is absent. DotAi checks an explicit policy against an actual boolean, not a string or number.
 
@@ -132,14 +132,40 @@ Updating DotAi does not replace `stack.json`. Some behavior changes even if you 
 - Skill operations now check for Node.js 22.20.0 or newer and working `npx`. Normal updates do not upgrade an existing dependency automatically.
 - Global MCP checks no longer count another tool’s home configuration, project-only entries or shadowed connections. Review newly missing servers before applying. DotAi does not import credentials from those files.
 
-For a staged migration, back up your manifest, OMP settings and any edited skill copies. Run `./dotai.py recommendations` first. Compare customized or untracked entries with `stack.example.json` yourself: no pending change does not mean every default matches. Avoid `--enforce` for a routine upgrade.
+### Upgrade DotAi first
 
-1. Run `./dotai.py recommendations apply` and choose **each**. Review [both workflow skill sources](extending.md#development-workflow) together. Accepting retirements can remove verified skill copies immediately. Postpone the two MCP instruction changes until `documentation-research` is installed.
-2. Run `./dotai.py plan --only skills`, then `./dotai.py apply --only skills` and `./dotai.py status --only skills`. Resolve failures before continuing.
-3. Review recommendations again. Accept the Context7 and Microsoft Learn changes if you want their tools without provider instructions. Decide separately whether to [keep RTK or turn off rewriting](#optional-rtk). Removing declarations does not uninstall RTK or unregister its extension.
-4. Run `./dotai.py plan`, review the proposed commands, then run `./dotai.py apply`. Restart OMP, check `./dotai.py status` and repeat the plan. Investigate unexpected writes; postponed recommendations can still appear.
+Before running `./dotai.py update`, back up `stack.json`, OMP settings, MCP configuration and any edited skill copies. Accept the DotAi release upgrade. When the restarted command offers **curated changes**, choose `n` (none) to postpone adoption. This still refreshes your existing stack and can overwrite edited skills. To stop before that refresh, press Ctrl+C at the **guided** recommendation prompt instead. The completed DotAi upgrade stays installed.
 
-To roll back, restore the selections from **before the first review**, preserving later personal edits. Preview again, then refresh restored skills with `./dotai.py apply --only skills --update-skills`. This retrieves current upstream content. Restore saved copies separately for exact versions. Omitting `instructions` leaves existing provider settings alone; restore previous values explicitly or use the saved MCP configuration. Review leftover skills, extensions and binaries separately.
+### Migrate in stages
+
+Once your checkout has the new release, run `./dotai.py recommendations`. Check the proposed skill removals and compare customized or untracked entries with `stack.example.json` yourself. No pending change does not mean every default matches. Avoid `--enforce` for a routine upgrade.
+
+1. **Adopt the skills first.** Run `./dotai.py recommendations apply --only skills`. Review [both workflow skill sources](extending.md#development-workflow) together. Accepting retirements can remove verified skill copies immediately.
+2. **Verify the replacement.** In `stack.json`, confirm `documentation-research` appears in both `skills` and `checkSkills` for `mathwro/Skills`. A general skills check can pass with the old selection. Run these commands in order, stopping on failure:
+
+   ```sh
+   ./dotai.py plan --only skills
+   ./dotai.py apply --only skills
+   ./dotai.py status --only skills
+   ./dotai.py status --only skills --target documentation-research
+   ```
+
+   The last command checks the whole matching source. If the selection is absent or the target does not report `OK` for `mathwro/Skills`, leave the MCP changes pending.
+3. **Review the remaining changes.** Run `./dotai.py recommendations apply` and choose `e` (each). Accept the Context7 and Microsoft Learn changes if you want their tools without provider instructions. Decide separately whether to [keep RTK or turn off rewriting](#optional-rtk). Removing declarations does not uninstall RTK or unregister its extension.
+4. **Apply and check.** Run `./dotai.py plan`, review the proposed commands, then run `./dotai.py apply`. Restart OMP, check `./dotai.py status` and repeat the plan. Investigate unexpected writes; postponed recommendations can still appear.
+
+### Roll back the migration
+
+Restore the selections from **before the first review**, preserving later personal edits. Preview the forced refresh, then run it if the listed sources are correct:
+
+```sh
+./dotai.py apply --only skills --update-skills --dry-run
+./dotai.py apply --only skills --update-skills
+```
+
+This fetches current upstream content, not historical versions. Restore saved copies afterward if you need exact versions. Refreshing does not remove undeclared skills. Check for `finalize-branch` alongside `commit-and-document` and `pragmatic-testing` alongside `test-driven-development`. Before removing a leftover, verify its source, agent and path. Leave shared, independently installed or uncertain copies untouched.
+
+Omitting `instructions` does not undo an installed MCP setting. Restore the previous values from your MCP backup or [explicitly enable server instructions](#mcp-server-instructions) and reconcile. Review [RTK registration](#optional-rtk) and binaries separately. Restart OMP and run `./dotai.py status`.
 
 ## Optional RTK
 

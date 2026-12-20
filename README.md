@@ -51,13 +51,13 @@ Run commands from the DotAi directory. In PowerShell, replace `./dotai.py` with 
 | Refresh only my declared stack | `./dotai.py update --stack-only` |
 | See what's new in the curated stack | `./dotai.py recommendations` |
 
+**Upgrading from v0.9.0?** Read the [staged migration guide](docs/configuration.md#upgrading-from-v090) before running `update`. Postpone recommendations during the upgrade so you can verify the new research skill before disabling server instructions. RTK is now optional.
+
 **For routine maintenance, run `./dotai.py update`.** In a terminal, DotAi offers a newer published release, lets you accept all, some or none of its curated changes, then refreshes your stack and checks the result. No `git pull` needed.
 
 The curated recipes install missing tools, but never retry a failed Scoop, Homebrew or Graphify upgrade as an install. If the manager says it doesn't own a detected tool, check how you installed it before retrying.
 
 Your first `apply` copies the curated stack to a private, Git-ignored `stack.json`. Local edits and personal additions are preserved by default. Accepted skill removals retire verified copies during review. See [release channels and update safeguards](docs/configuration.md#routine-maintenance) if you already have a `main` checkout.
-
-**Upgrading from v0.9.0?** [Review the stack migration](docs/configuration.md#upgrading-from-v090) before accepting removals. RTK is now optional, and the documentation tools and their replacement guidance are separate choices.
 
 ## Go further
 
