@@ -2166,6 +2166,57 @@ class DotAiTests(unittest.TestCase):
                         skill_manager.reconcile_skills(manifest, runtime.Runner("linux", dry_run=True))
                     self.assertIn("Reconcile skills from owner/skills", output.getvalue())
 
+    def test_skill_refresh_requires_supported_node_and_working_npx(self) -> None:
+        manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
+        manifest["skills"] = [{"source": "owner/test", "skills": ["test"]}]
+        for version, npx, expected in (
+            ("v22.19.9", True, False), ("v22.20.0", True, True),
+            ("v24.0.0", True, True), ("unknown", True, False),
+            ("v24.0.0", False, False),
+        ):
+            with self.subTest(version=version, npx=npx), tempfile.TemporaryDirectory() as home:
+                runner = runtime.Runner("linux")
+                def argv(command):
+                    if command == ["node", "--version"]:
+                        return [sys.executable, "-c", f"print({version!r})"]
+                    if command == ["npx", "--version"]:
+                        return [sys.executable, "--version"] if npx else [str(Path(home) / "missing-npx")]
+                    if command[:4] == ["npx", "--yes", "skills@latest", "add"]:
+                        return [sys.executable, "-c", f"open({str(Path(home) / 'installed')!r}, 'w').close()"]
+                    self.fail(f"unexpected command: {command}")
+                with (
+                    mock.patch.dict(os.environ, {"DOTAI_HOME": home, "XDG_STATE_HOME": home}),
+                    mock.patch.object(runner, "argv", side_effect=argv),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    skill_manager.reconcile_skills(manifest, runner, update_skills=True, report_update=True)
+                self.assertEqual((Path(home) / "installed").exists(), expected)
+                self.assertEqual(bool(runner.failures), not expected)
+                if not expected:
+                    self.assertIn("Retry:", runner.update_results[0])
+
+    def test_failed_skill_prerequisite_does_not_block_mcp(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            target = home / "mcp.json"
+            manifest = self.minimal_manifest(str(target))
+            manifest["skills"] = [{"source": "owner/test", "skills": ["test"]}]
+            manifest["mcp"]["servers"] = {"docs": {"type": "http", "url": "https://example.invalid/mcp"}}
+            path = home / "stack.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            output = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"DOTAI_HOME": directory, "DOTAI_STATE_DIR": str(home / "state")}),
+                mock.patch.object(releases, "print_release_notice"),
+                mock.patch.object(package_manager, "package_version_check", return_value=(False, "v18.0.0")),
+                mock.patch.object(runtime.Runner, "succeeds", return_value=True),
+                mock.patch.object(runtime.Runner, "run", side_effect=AssertionError("unexpected installer")),
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(cli.main(["--manifest", str(path), "apply"]), 1)
+            self.assertIn("Node.js >= 22.20.0", output.getvalue())
+            self.assertEqual(json.loads(target.read_text())["mcpServers"], manifest["mcp"]["servers"])
+
     def test_apply_leaves_healthy_skills_untouched_by_default(self) -> None:
         manifest = self.minimal_manifest("~/.omp/agent/mcp.json")
         manifest["skills"] = [{
@@ -2915,6 +2966,7 @@ class DotAiTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"DOTAI_HOME": str(root), "DOTAI_STATE_DIR": str(state_root)}, clear=False),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
                 mock.patch.object(releases, "latest_release_version", return_value=None),
+                mock.patch.object(skill_manager, "skill_runtime_error", return_value=None),
                 mock.patch.object(runtime.Runner, "output", side_effect=[installed, "[]"]),
                 mock.patch("builtins.input", return_value="a"),
                 contextlib.redirect_stdout(output),
@@ -3019,6 +3071,7 @@ class DotAiTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"DOTAI_HOME": str(root), "DOTAI_STATE_DIR": str(state_root)}, clear=False),
                 mock.patch.object(manifests, "EXAMPLE_MANIFEST", example_path),
                 mock.patch.object(releases, "latest_release_version", return_value=None),
+                mock.patch.object(skill_manager, "skill_runtime_error", return_value=None),
                 mock.patch.object(runtime.Runner, "output", side_effect=[installed, remaining]),
                 mock.patch.object(runtime.Runner, "run", side_effect=install_skill),
                 mock.patch("builtins.input", side_effect=["n", "a"]),

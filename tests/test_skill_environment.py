@@ -50,7 +50,8 @@ class SkillEnvironmentTests(unittest.TestCase):
 
     def reconcile(self, entries, runner=None, **kwargs):
         runner = runner or runtime.Runner("linux")
-        skills.reconcile_skills({"skills": entries}, runner, **kwargs)
+        with mock.patch.object(skills, "skill_runtime_error", return_value=None):
+            skills.reconcile_skills({"skills": entries}, runner, **kwargs)
         return runner
 
     def installer(self, selected):

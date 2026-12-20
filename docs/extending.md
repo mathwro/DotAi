@@ -6,6 +6,8 @@ Preview with `./dotai.py plan`, then run `./dotai.py apply`. Limit either comman
 
 ## Add a skill source
 
+Adding a declaration does not need Node.js. See [Skills CLI prerequisites](configuration.md#skills-cli-prerequisites) before installing, refreshing or uninstalling a skill.
+
 ```sh
 ./dotai.py add skill owner/repository --skill review
 ```

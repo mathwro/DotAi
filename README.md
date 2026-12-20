@@ -6,6 +6,8 @@ Set up the same AI development environment on macOS, Ubuntu, Arch Linux, WSL or 
 
 You need Git and Python 3.10+ on your `PATH`. If [Homebrew](https://brew.sh/) on macOS or [Scoop](https://scoop.sh/) on Windows is missing, `apply` and `update` ask before installing it in an interactive terminal.
 
+Skill installation needs [Node.js 22.20.0 or newer and npx](docs/configuration.md#skills-cli-prerequisites). On Ubuntu 24.04 and corresponding WSL distributions, activate a compatible Node.js release before `apply`; the default distribution package is too old.
+
 **macOS, Linux or WSL**
 
 ```sh

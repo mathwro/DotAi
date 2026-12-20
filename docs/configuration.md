@@ -95,6 +95,14 @@ On Ubuntu, Arch and WSL, the baseline follows stable releases without pinning ap
 
 These checks trust the upstream publishers and GitHub. If a download or verification fails, the affected installer stops; retry after any release rollout or GitHub API rate limit clears. No GitHub login is needed. To review and adopt these changes in an existing `stack.json`, run `./dotai.py recommendations apply --enforce`.
 
+## Skills CLI prerequisites
+
+Installing, refreshing or listing skills for cleanup runs `skills@latest`. It requires **Node.js 22.20.0 or newer** and a working `npx` from npm, even without Modern Web Guidance. Check `node --version` and `npx --version` in the shell that launches DotAi. `./dotai.py doctor` checks both whenever skills are declared. An ordinary `apply` skips the installer check if all skill sources are already verified and current. Previews do not run the installer or require its runtime.
+
+DotAi uses Scoop's `nodejs-lts` on Windows, Homebrew's `node` on macOS, and `nodejs` plus `npm` on Arch, Ubuntu and WSL. Distribution versions vary: Ubuntu 24.04 ships Node 18. If your package source is too old, use your existing version manager or a [supported Node.js installation](https://nodejs.org/en/download) before applying. DotAi does not add another package repository or replace an existing runtime automatically. Normal updates skip present dependencies; `--include-dependencies` requests an update from the configured source, not a guarantee of a compatible version.
+
+A failed prerequisite blocks the Skills CLI, not unrelated integrations. Once the runtime is available, repeat the failed command with the original manifest and scope. For a missed initial install, use `./dotai.py apply --only skills`.
+
 ## Managed OMP extensions
 
 RTK 0.43 or newer is configured through `rtk init -g --agent pi`. This creates `~/.pi/agent/extensions/rtk.ts`, which DotAi appends to OMP's global extensions without removing user-configured entries. Restart OMP after the first installation; `./dotai.py status` verifies both registration and source availability.

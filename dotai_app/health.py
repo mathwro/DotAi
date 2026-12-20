@@ -285,6 +285,11 @@ def doctor(manifest: dict[str, Any], runner: runtime.Runner, manifest_path: Path
                 runner.say(
                     f"{terminal.heading('Shell PATH:')}\n  {terminal.badge('DRIFT')} {local_bin} is missing from your shell PATH; tools installed there will not be found outside DotAi"
                 )
+    if manifest["skills"]:
+        error = skill_manager.skill_runtime_error(runner)
+        healthy &= error is None
+        detail = error or f"Skills CLI: Node.js >= {skill_manager.SKILLS_NODE_MINIMUM} and npx available"
+        runner.say(f"{terminal.heading('Skill installer:')}\n  {terminal.badge('FAIL' if error else 'OK')} {detail}")
     if _declares_modern_web_guidance(manifest):
         node_ok, node_detail = package_manager.package_version_check(
             {"minimumVersion": "22.0"}, runner, ["node", "--version"]

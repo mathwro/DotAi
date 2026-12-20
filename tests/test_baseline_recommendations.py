@@ -472,6 +472,7 @@ class BaselineRecommendationTests(unittest.TestCase):
         manifest_before = self.path.read_bytes()
 
         with (
+            mock.patch("dotai_app.skills.skill_runtime_error", return_value=None),
             mock.patch.object(runtime.Runner, "output", return_value="not-json"),
             mock.patch("builtins.input", return_value="a"),
             contextlib.redirect_stdout(io.StringIO()),
