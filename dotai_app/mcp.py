@@ -24,7 +24,7 @@ def mcp_config_paths(target: Path) -> list[Path]:
     return [target]
 
 
-def load_mcp_config(path: Path) -> dict[str, Any]:
+def load_mcp_config(path: Path, *, read_only_primary: bool = False) -> dict[str, Any]:
     try:
         config = manifests.load_json_object(path)
     except OSError as exc:
@@ -36,23 +36,30 @@ def load_mcp_config(path: Path) -> dict[str, Any]:
     for field in ("disabledServers", "enabledServers"):
         names = config.get(field, [])
         if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
-            raise runtime.DotAiError(f"Invalid MCP configuration at {path}: '{field}' must be an array of server names")
+            if not read_only_primary:
+                raise runtime.DotAiError(f"Invalid MCP configuration at {path}: '{field}' must be an array of server names")
+            # OMP treats non-arrays as empty; only strings can match server names.
+            config[field] = [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
     return config
 
 
 def _provider_configs(target: Path) -> dict[Path, dict[str, Any]]:
     configs = {}
     for path in mcp_config_paths(target):
-        try:
+        if path == target:
             configs[path] = load_mcp_config(path)
-        except runtime.DotAiError:
-            if path == target:
-                raise
-            configs[path] = {}
+        elif path.name == "mcp.json":
+            # Never guess the override lists when writing the compatibility file.
+            configs[path] = load_mcp_config(path, read_only_primary=True)
+        else:
+            try:
+                configs[path] = load_mcp_config(path)
+            except runtime.DotAiError:
+                configs[path] = {}
     return configs
 
 
-_NATIVE_PLATFORMS = {
+NATIVE_PLATFORMS = {
     "aix", "android", "cygwin", "darwin", "freebsd", "haiku", "linux", "netbsd", "openbsd", "sunos", "win32",
 }
 
@@ -74,7 +81,7 @@ def discover_mcp_servers(
             platforms = server.get("platforms")
             # OMP ignores the entire filter if any platform name is invalid.
             restricted = isinstance(platforms, list) and all(
-                isinstance(item, str) and item in _NATIVE_PLATFORMS for item in platforms
+                isinstance(item, str) and item in NATIVE_PLATFORMS for item in platforms
             )
             enabled = name not in disabled and (
                 name in forced or (server.get("enabled") is not False and (not restricted or native in platforms))
@@ -160,7 +167,9 @@ def sync_mcp(
     target, mcp = desired_mcp(manifest)
     configs = _provider_configs(target)
     existing = configs[target]
-    disabled = next(iter(configs.values())).get("disabledServers", [])
+    primary = next(iter(configs.values()))
+    disabled = primary.get("disabledServers", [])
+    forced = primary.get("enabledServers", [])
     servers = dict(existing.get("mcpServers", {}))
     discovered = discover_mcp_servers(configs, runner.platform)
     protected = {
@@ -278,6 +287,11 @@ def sync_mcp(
                 updated[key] = {**updated[key], **value}
             else:
                 updated[key] = value
+        # A force-enable is effective only while the override exists.
+        effective = updated
+        if same_server and alias in forced and current.get("enabled") is False:
+            updated["enabled"] = False
+            effective = {**updated, "enabled": True}
         if _shadowed(discovered, target, alias, updated) or (
             "instructions" in required and not same_server
             and any(server_identity_matches(found, required) for _, found, _, _, _ in discovered)
@@ -285,12 +299,12 @@ def sync_mcp(
             conflicts.append(name)
             continue
         if isinstance(current, dict) and any(
-            server_satisfies(current, other) and not server_satisfies(updated, other) for other in selected.values()
+            server_satisfies(current, other) and not server_satisfies(effective, other) for other in selected.values()
         ):
             conflicts.append(name)
             continue
         # A dict comparison would silently equate 0/1 with false/true.
-        if not server_satisfies(updated, required):
+        if not server_satisfies(effective, required):
             conflicts.append(name)
             continue
         servers[alias] = updated
@@ -299,10 +313,10 @@ def sync_mcp(
             planned[alias] = action + terminal.mcp_instruction_label(required)
         for index, (found_alias, _, path, section, _) in enumerate(discovered):
             if path == target and section == "mcpServers" and found_alias == alias:
-                discovered[index] = (alias, updated, target, "mcpServers", True)
+                discovered[index] = (alias, effective, target, "mcpServers", True)
                 break
         else:
-            discovered.append((alias, updated, target, "mcpServers", True))
+            discovered.append((alias, effective, target, "mcpServers", True))
         changes += 1
     if changes and not conflicts:
         # A repaired connection can shadow a later alias without editing that alias.

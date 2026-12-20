@@ -84,7 +84,9 @@ DotAi updates configuration conservatively:
 - MCP status confirms configured provider entries, not network reachability or successful server startup.
 - Repeated synchronization is idempotent and does not create another backup when nothing changes.
 - `apply` and `update` report MCP configuration errors as failures and exit nonzero without overwriting invalid JSON.
-- MCP targets must be readable UTF-8 JSON objects. When present, `mcpServers` must be an object and `disabledServers` and `enabledServers` must be arrays of server-name strings. Invalid targets are unhealthy and fail reconciliation before writes or backups, including dry runs. This container validation does not prevent replacing a non-object managed entry. Independently malformed provider files are ignored without modification and cannot satisfy managed requirements.
+- MCP targets must be readable UTF-8 JSON objects. When present, `mcpServers` must be an object and `disabledServers` and `enabledServers` must be arrays of server-name strings. Invalid targets fail before writes or backups, including dry runs. A non-object managed entry can still be replaced.
+- When targeting `.mcp.json`, DotAi reads each override list in `mcp.json` independently, ignoring non-array lists and non-string names. An unreadable or invalid primary JSON file blocks compatibility writes. When targeting `mcp.json`, malformed compatibility files are ignored.
+- Repairing a timeout or other setting on a force-enabled server preserves its stored `enabled: false`. Removing the override disables it again.
 - Required header and environment references participate in MCP health. Writable target aliases can be corrected while preserving extra references; drifting external-only entries require manual resolution.
 - Managed `ompExtensions` are appended to OMP's global extension list; unrelated user extensions are retained.
 - Skill health is agent-scoped. A skill found only in a Codex plugin cache is reported as `INACTIVE` until installed for the configured OMP skill target.

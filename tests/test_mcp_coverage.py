@@ -183,18 +183,68 @@ class McpCoverageTests(unittest.TestCase):
             self.assertFalse(changed)
             self.assertEqual(bool(runner.failures), denied)
 
-    def test_primary_denylist_blocks_compatibility_addition(self) -> None:
-        original = b'{"disabledServers":["docs"]}'
-        self.target.write_bytes(original)
+    def test_timeout_repair_preserves_force_enabled_alias_until_override_removed(self) -> None:
+        remote = {"url": "https://docs.example.test"}
+        stored = {**remote, "enabled": False, "timeout": 10}
+        manifest = self.manifest({"docs": {**remote, "enabled": True, "timeout": 30}})
+        self.target.write_text(json.dumps({"enabledServers": ["alias"], "mcpServers": {"alias": stored}}))
+        self.assertTrue(self.sync(manifest)[0])
+        repaired = json.loads(self.target.read_bytes())
+        self.assertEqual(repaired["mcpServers"], {"alias": {**stored, "timeout": 30}})
+        self.assertTrue(mcp.mcp_status(manifest)[0])
+        changed, runner = self.sync(manifest)
+        self.assertFalse(changed)
+        self.assertFalse(runner.failures)
+        del repaired["enabledServers"]
+        self.target.write_text(json.dumps(repaired))
+        self.assertFalse(mcp.mcp_status(manifest)[0])
+
+    def test_compatibility_target_uses_primary_overrides_independently(self) -> None:
+        remote = {"url": "https://docs.example.test"}
+        manifest = self.manifest({"docs": remote})
+        sibling = self.target.with_name(".mcp.json")
+        manifest["mcp"]["target"] = str(sibling)
+        for disabled, enabled, healthy in (
+            (["docs"], "invalid", False), (["docs", {}], ["docs"], False),
+            ("invalid", ["docs"], True),
+        ):
+            with self.subTest(disabled=disabled, enabled=enabled):
+                primary = json.dumps({"disabledServers": disabled, "enabledServers": enabled}).encode()
+                self.target.write_bytes(primary)
+                original = json.dumps({"mcpServers": {"docs": {**remote, "enabled": not healthy}}}).encode()
+                sibling.write_bytes(original)
+                self.assertEqual(mcp.mcp_status(manifest)[0], healthy)
+                for preview in (True, False):
+                    changed, runner = self.sync(manifest, preview)
+                    self.assertFalse(changed)
+                    self.assertEqual(bool(runner.failures), not healthy)
+                self.assert_preserved(primary)
+                self.assertEqual(sibling.read_bytes(), original)
+                self.assertFalse(list(sibling.parent.glob(".mcp.json.bak.*")))
+
+    def test_unreadable_primary_blocks_compatibility_writes(self) -> None:
         manifest = self.manifest({"docs": {"url": "https://docs.example.test"}})
         sibling = self.target.with_name(".mcp.json")
         manifest["mcp"]["target"] = str(sibling)
+        self.target.write_bytes(b'{"disabledServers":')
+        self.assertFalse(mcp.mcp_status(manifest)[0])
         for preview in (True, False):
-            changed, runner = self.sync(manifest, preview)
-            self.assertFalse(changed)
-            self.assertTrue(runner.failures)
+            with self.assertRaises(runtime.DotAiError):
+                self.sync(manifest, preview)
             self.assertFalse(sibling.exists())
-            self.assert_preserved(original)
+
+    def test_primary_denylist_blocks_compatibility_addition(self) -> None:
+        manifest = self.manifest({"docs": {"url": "https://docs.example.test"}})
+        sibling = self.target.with_name(".mcp.json")
+        manifest["mcp"]["target"] = str(sibling)
+        for original in (b'{"disabledServers":["docs"]}', b'{"disabledServers":["docs"],"enabledServers":"invalid"}'):
+            self.target.write_bytes(original)
+            for preview in (True, False):
+                changed, runner = self.sync(manifest, preview)
+                self.assertFalse(changed)
+                self.assertTrue(runner.failures)
+                self.assertFalse(sibling.exists())
+                self.assert_preserved(original)
 
     def test_repair_cannot_shadow_healthy_selected_or_unselected_connection(self) -> None:
         timed = {"command": "tool", "cwd": "/b", "timeout": 30}
