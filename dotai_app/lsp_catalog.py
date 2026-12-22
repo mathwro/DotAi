@@ -103,11 +103,12 @@ def _release(source: dict) -> tuple[str, str]:
     arch = {'x86_64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(platform.machine())
     if not arch:
         raise ValueError(f'Unsupported architecture: {platform.machine()}')
-    name = source['asset'].format(arch=arch, os='osx' if sys.platform == 'darwin' else 'linux')
     request = urllib.request.Request(f"https://api.github.com/repos/{source['github']}/releases/latest")
     if token := os.environ.get('DOTAI_LSP_GITHUB_TOKEN'):
         request.add_unredirected_header('Authorization', f'Bearer {token}')
     metadata = json.loads(_read(request))
+    name = source['asset'].format(arch=arch, tag=metadata.get('tag_name'),
+                                  os='osx' if sys.platform == 'darwin' else 'linux')
     for asset in metadata['assets']:
         if asset['name'] == name:
             return asset['browser_download_url'], (asset.get('digest') or '').removeprefix('sha256:')
