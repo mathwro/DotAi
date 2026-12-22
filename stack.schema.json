@@ -65,6 +65,7 @@
         "yaml": {"const": "yamlls"},
         "bash": {"const": "bashls"},
         "markdown": {"const": "marksman"},
+        "lua": {"const": "lua-language-server"},
         "go": {"const": "gopls"},
         "rust": {"const": "rust-analyzer"},
         "c": {"const": "clangd"},

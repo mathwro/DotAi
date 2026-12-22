@@ -74,6 +74,16 @@ class VerifiedReleaseTests(unittest.TestCase):
         self.home = Path(tmp.name)
         self.bin = self.home / '.local' / 'bin'
 
+    def test_versioned_release_selects_matching_linux_architecture(self):
+        source = lsp_catalog.catalog()['packages']['lua-language-server']['release']
+        assets = [{'name': f'lua-language-server-1.2.3-linux-{arch}.tar.gz',
+                   'browser_download_url': f'https://example.invalid/{arch}', 'digest': 'sha256:' + 'a' * 64}
+                  for arch in ('x64', 'arm64')]
+        with patch.object(lsp_catalog, '_read', return_value=json.dumps({'tag_name': '1.2.3', 'assets': assets})):
+            for machine, arch in [('x86_64', 'x64'), ('aarch64', 'arm64')]:
+                with patch.object(lsp_catalog.platform, 'machine', return_value=machine):
+                    self.assertEqual(lsp_catalog._release(source), (f'https://example.invalid/{arch}', 'a' * 64))
+
     def test_ci_token_only_authenticates_release_metadata(self):
         binary = b'marksman'
         asset = {'name': 'marksman-linux-arm64', 'digest': 'sha256:' + hashlib.sha256(binary).hexdigest(),

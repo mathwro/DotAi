@@ -23,6 +23,7 @@ No servers are installed by default. From a project directory, invoke DotAi by i
 - For JavaScript and TypeScript, run selection from the project with dependencies installed. TypeScript through 6 uses `typescript-language-server` alongside the project's compiler; TypeScript 7 provides native LSP. DotAi does not rewrite project dependencies. Use `--server` to change a saved choice.
 - C# uses `csharp-ls` with .NET SDK 11 or newer. `omnisharp` is an alternative; verify the loaded solution before relying on its results.
 - HTML, CSS and JSON share an npm package. C# and document validation can require [OMP user settings](configuration.md#optional-language-servers). Keep your npm global prefix writable and on PATH.
+- `lsp install lua` selects LuaLS (`lua-language-server`). For `.lua` files, OMP looks for `.luarc.json`, `.luarc.jsonc`, `.luacheckrc`, `.stylua.toml` or `stylua.toml` at the project root.
 - Rust Analyzer follows its rustup toolchain. Upgrade the toolchain separately when ready.
 
 `lsp remove python --dry-run` previews removal. Omit `--dry-run` to stop maintenance; binaries, project dependencies and OMP settings remain yours.

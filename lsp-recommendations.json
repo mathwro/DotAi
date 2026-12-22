@@ -9,6 +9,7 @@
     "yaml": {"servers": ["yamlls"], "extensions": [".yaml", ".yml"]},
     "bash": {"servers": ["bashls"], "extensions": [".sh", ".bash"]},
     "markdown": {"servers": ["marksman"], "extensions": [".md", ".markdown"]},
+    "lua": {"servers": ["lua-language-server"], "extensions": [".lua"]},
     "go": {"servers": ["gopls"], "extensions": [".go"]},
     "rust": {"servers": ["rust-analyzer"], "extensions": [".rs"]},
     "c": {"servers": ["clangd"], "extensions": [".c", ".h"]},
@@ -60,6 +61,10 @@
     "marksman": {
       "command": "marksman", "args": ["server"], "package": "marksman",
       "rootMarkers": [".marksman.toml", ".git"]
+    },
+    "lua-language-server": {
+      "command": "lua-language-server", "args": [], "package": "lua-language-server",
+      "rootMarkers": [".luarc.json", ".luarc.jsonc", ".luacheckrc", ".stylua.toml", "stylua.toml"]
     },
     "gopls": {
       "command": "gopls", "args": ["serve"], "package": "gopls",
@@ -124,6 +129,21 @@
         "linux": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "marksman", "{home}"]]
       },
       "release": {"github": "artempyanykh/marksman", "asset": "marksman-linux-{arch}"}
+    },
+    "lua-language-server": {
+      "install": {
+        "windows": [["scoop", "install", "lua-language-server"]],
+        "macos": [["brew", "install", "lua-language-server"]],
+        "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm lua-language-server; else sudo pacman -S --needed --noconfirm lua-language-server; fi"],
+        "linux": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "lua-language-server", "{home}"]]
+      },
+      "update": {
+        "windows": [["scoop", "update", "lua-language-server"]],
+        "macos": [["brew", "upgrade", "lua-language-server"]],
+        "arch": ["if [ \"$(id -u)\" -eq 0 ]; then pacman -S --needed --noconfirm lua-language-server; else sudo pacman -S --needed --noconfirm lua-language-server; fi"],
+        "linux": [["{python}", "-I", "-S", "{repo}/dotai_app/lsp_catalog.py", "lua-language-server", "{home}"]]
+      },
+      "release": {"github": "LuaLS/lua-language-server", "asset": "lua-language-server-{tag}-linux-{arch}.tar.gz", "entry": "bin/lua-language-server"}
     },
     "gopls": {"requires": ["go"], "install": [["go", "install", "golang.org/x/tools/gopls@latest"]]},
     "rust-analyzer": {
